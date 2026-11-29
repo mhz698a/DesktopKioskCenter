@@ -154,7 +154,10 @@ class SyncSettingsDialog(QDialog):
         if not ok or not pairing_code.strip():
             return
         try:
-            result = join_primary(primary_url.strip(), pairing_code.strip())
+            result = join_primary(
+                primary_url.strip(), pairing_code.strip(),
+                advertised_url=f"http://{self._local_ip()}:7085",
+            )
         except Exception as exc:
             QMessageBox.critical(
                 self,
