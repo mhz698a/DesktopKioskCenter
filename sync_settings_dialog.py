@@ -1,6 +1,7 @@
 """Configuration dialog for pairing the two DesktopKioskCenter installations."""
 from __future__ import annotations
 
+import ipaddress
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (
     QDialog,
@@ -124,6 +125,18 @@ class SyncSettingsDialog(QDialog):
         )
 
     def create_primary(self):
+        local_ip = self._local_ip()
+        try:
+            ipaddress.IPv4Address(local_ip)
+        except ipaddress.AddressValueError:
+            QMessageBox.critical(
+                self,
+                "Dirección de red no disponible",
+                "Esta computadora no tiene una dirección IPv4 LAN válida. "
+                "Conéctala a la red local antes de crear el grupo principal.",
+            )
+            return
+
         config = load_sync_config()
         if config.get("role") == "replica":
             QMessageBox.warning(
@@ -190,10 +203,22 @@ class SyncSettingsDialog(QDialog):
         )
         if not ok or not pairing_code.strip():
             return
+        local_ip = self._local_ip()
+        try:
+            ipaddress.IPv4Address(local_ip)
+        except ipaddress.AddressValueError:
+            QMessageBox.critical(
+                self,
+                "Dirección de red no disponible",
+                "Esta computadora no tiene una dirección IPv4 LAN válida. "
+                "Conéctala a la red local antes de emparejarla.",
+            )
+            return
+
         try:
             result = join_primary(
                 primary_url.strip(), pairing_code.strip(),
-                advertised_url=f"http://{self._local_ip()}:7085",
+                advertised_url=f"http://{local_ip}:7085",
             )
         except Exception as exc:
             QMessageBox.critical(
