@@ -52,6 +52,32 @@ class ApiTests(unittest.TestCase):
             "message": "El correo electrónico o expediente ya se encuentra registrado. Inicie sesión.",
         })
 
+    def test_login_is_not_confirmed_when_access_audit_cannot_be_persisted(self):
+        self.db.add_internal_student({
+            "nombres": "Ana",
+            "apellidos": "Ejemplo",
+            "email": "ana.audit@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "AUDIT-100",
+        })
+
+        def unavailable(**_kwargs):
+            raise ConnectionError("primary unavailable")
+
+        self.db.record_received_login = unavailable
+        self.db.record_access_log = unavailable
+
+        result = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "usuario": "ana.audit@example.com",
+                "contrasena": "provided-by-kiosk",
+            },
+        })
+        self.assertEqual(result.status_code, 503)
+        self.assertFalse(result.get_json()["unlocked"])
+        self.assertIn("base principal", result.get_json()["message"])
+
     def test_student_registration_email_must_be_unique_across_user_types(self):
         self.db.add_external_user({
             "nombres": "Extern", "apellidos": "Ejemplo",
