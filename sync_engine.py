@@ -200,15 +200,44 @@ def accept_pairing(
     save_sync_config(config, path)
     return True, ""
 
+def check_primary_reachable(primary_url: str) -> str:
+    """Checks the REST health endpoint and returns the normalized base URL."""
+    import requests
+
+    url = str(primary_url or "").strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("La dirección del principal debe comenzar con http:// o https://.")
+    try:
+        health = requests.get(f"{url}/ping", timeout=(3, 3))
+    except requests.exceptions.ConnectTimeout as exc:
+        raise SyncUnavailableError(
+            f"Tiempo de conexión agotado con {url}. Comprueba que DesktopKioskCenter principal "
+            "esté abierto, que ambas computadoras estén en la misma red y que el Firewall de "
+            "Windows permita conexiones TCP entrantes al puerto 7085."
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise SyncUnavailableError(
+            f"No se pudo abrir una conexión con {url}. Verifica la IP, el puerto 7085, "
+            "que el servicio REST esté iniciado y la regla de entrada del Firewall de Windows."
+        ) from exc
+    except requests.RequestException as exc:
+        raise SyncUnavailableError(f"No se pudo verificar el servicio del principal en {url}: {exc}") from exc
+    if health.status_code != 200:
+        raise SyncUnavailableError(
+            f"{url}/ping respondió HTTP {health.status_code}, pero no confirmó el servicio de DesktopKioskCenter."
+        )
+    return url
+
+
 def join_primary(
     primary_url: str,
     pairing_code: str,
     path: Path | str | None = None,
     advertised_url: str = "",
+    preflight_checked: bool = False,
 ) -> dict[str, Any]:
-    import requests
-
     """Pairs a replica with a primary after an explicit TCP/API preflight."""
+    import requests
     config = load_sync_config(path)
     if config.get("role") == "primary":
         raise ValueError("Un nodo principal no puede emparejarse como réplica.")
@@ -219,27 +248,8 @@ def join_primary(
     if not code.isdigit() or len(code) != 6:
         raise ValueError("El código debe contener exactamente seis dígitos.")
 
-    # Diagnose reachability before asking the primary to validate the PIN.
-    try:
-        health = requests.get(f"{url}/ping", timeout=(3, 3))
-    except requests.exceptions.ConnectTimeout as exc:
-        raise SyncUnavailableError(
-            f"Tiempo de conexión agotado con {url}. El código todavía no se ha comprobado. "
-            "Verifica que DesktopKioskCenter principal esté abierto, que ambas PCs estén en la misma "
-            "red y que el Firewall de Windows permita conexiones TCP entrantes al puerto 7085."
-        ) from exc
-    except requests.exceptions.ConnectionError as exc:
-        raise SyncUnavailableError(
-            f"No se pudo abrir una conexión con {url}. Comprueba la IP, el puerto 7085, "
-            "que el servidor REST esté iniciado y la regla de entrada del Firewall de Windows."
-        ) from exc
-    except requests.RequestException as exc:
-        raise SyncUnavailableError(f"No se pudo verificar el servicio del principal en {url}: {exc}") from exc
-
-    if health.status_code != 200:
-        raise SyncUnavailableError(
-            f"{url}/ping respondió HTTP {health.status_code}, pero no confirmó el servicio de DesktopKioskCenter."
-        )
+    if not preflight_checked:
+        url = check_primary_reachable(url)
 
     body = {
         "node_id": config["node_id"],
