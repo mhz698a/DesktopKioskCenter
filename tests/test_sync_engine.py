@@ -138,6 +138,18 @@ class SyncEngineTests(unittest.TestCase):
                 "SELECT value FROM sync_meta WHERE key='last_sequence'"
             ).fetchone()
         self.assertEqual(int(cursor["value"]), payload["sequence"])
+        self.assertTrue(self.replica_sync._bootstrap_complete())
+
+    def test_empty_primary_snapshot_is_not_repeated(self):
+        payload = self.primary_sync.build_pull_response(
+            after_sequence=0,
+            bootstrap=True,
+            requesting_node="replica-node",
+        )
+        self.assertEqual(payload["sequence"], 0)
+        self.replica_sync.apply_snapshot(payload)
+        self.assertTrue(self.replica_sync._bootstrap_complete())
+        self.assertFalse(self.replica_sync.status()["role"] == "primary")
 
     def test_snapshot_refuses_to_overwrite_existing_user_data(self):
         self.replica.add_internal_student({
