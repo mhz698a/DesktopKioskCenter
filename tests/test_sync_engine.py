@@ -258,5 +258,79 @@ class SyncEngineTests(unittest.TestCase):
         self.assertIn("Facultad local pendiente", self.replica.list_faculties())
 
 
+    def test_replica_can_be_promoted_offline_after_confirmed_sync(self):
+        config_path = Path(self.temp_dir.name) / "replica-sync.json"
+        config = load_sync_config(config_path)
+        config.update({
+            "node_id": "replica-node",
+            "cluster_id": "shared-cluster",
+            "role": "replica",
+            "primary_url": "http://192.168.1.10:7085",
+            "primary_node_id": "primary-node",
+            "shared_secret": "x" * 48,
+            "epoch": 4,
+        })
+        save_sync_config(config, config_path)
+        with self.replica.connection() as connection:
+            connection.execute(
+                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='126' WHERE key='last_sequence'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='970' WHERE key='last_sync_at'"
+            )
+
+        result = self.replica_sync.promote_replica_to_primary(
+            config_path, now=1000.0
+        )
+        promoted = load_sync_config(config_path)
+        self.assertEqual(promoted["role"], "primary")
+        self.assertEqual(promoted["epoch"], 5)
+        self.assertEqual(promoted["primary_node_id"], "replica-node")
+        self.assertEqual(promoted["peer_node_id"], "primary-node")
+        self.assertEqual(promoted["peer_url"], "http://192.168.1.10:7085")
+        self.assertEqual(result["last_applied_sequence"], 126)
+
+        self.replica.add_internal_student({
+            "nombres": "Operación",
+            "apellidos": "Temporal",
+            "email": "operacion.temporal@example.com",
+            "facultad": "Facultad de Informática",
+            "expediente": "TEMP-126",
+        })
+        with self.replica.connection() as connection:
+            event_count = connection.execute(
+                "SELECT COUNT(*) FROM sync_outbox"
+            ).fetchone()[0]
+        self.assertEqual(event_count, 1)
+
+    def test_replica_promotion_rejects_recent_primary_contact(self):
+        config_path = Path(self.temp_dir.name) / "recent-replica-sync.json"
+        config = load_sync_config(config_path)
+        config.update({
+            "node_id": "replica-node",
+            "cluster_id": "shared-cluster",
+            "role": "replica",
+            "primary_url": "http://192.168.1.10:7085",
+            "primary_node_id": "primary-node",
+            "shared_secret": "x" * 48,
+        })
+        save_sync_config(config, config_path)
+        with self.replica.connection() as connection:
+            connection.execute(
+                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='999' WHERE key='last_sync_at'"
+            )
+        with self.assertRaisesRegex(ValueError, "todavía aparece conectado"):
+            self.replica_sync.promote_replica_to_primary(
+                config_path, now=1000.0
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()
