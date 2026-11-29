@@ -287,6 +287,7 @@ def install_sync_schema(database) -> None:
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('apply_remote', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sequence', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('bootstrap_complete', '0');
+            INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sync_at', '0');
             """
         )
         for table, (primary_key, columns) in SYNC_TABLES.items():
@@ -340,22 +341,65 @@ class SyncEngine:
         install_sync_schema(database)
 
     def status(self) -> dict[str, Any]:
+        config = load_sync_config()
+        self.config.update(config)
+        role = str(config.get("role", "standalone"))
+        node_id = str(config.get("node_id", ""))
+        peer_node_id = str(config.get("peer_node_id") or config.get("primary_node_id") or "")
+        now = time.time()
+
         with self.database.connection() as connection:
-            row = connection.execute("SELECT COALESCE(MAX(sequence), 0) AS value FROM sync_outbox").fetchone()
-            pending = connection.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0]
-            last = connection.execute("SELECT value FROM sync_meta WHERE key='last_sequence'").fetchone()
-            last_sequence = int(last["value"]) if last else 0
+            latest_row = connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) AS value FROM sync_outbox"
+            ).fetchone()
+            local_outbox_count = connection.execute(
+                "SELECT COUNT(*) FROM sync_outbox"
+            ).fetchone()[0]
+            last_row = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='last_sequence'"
+            ).fetchone()
+            sync_at_row = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='last_sync_at'"
+            ).fetchone()
+            peer_row = None
+            if role == "primary" and peer_node_id:
+                peer_row = connection.execute(
+                    "SELECT last_ack_sequence, last_seen_at FROM sync_peer_state WHERE node_id=?",
+                    (peer_node_id,),
+                ).fetchone()
+
+        latest_sequence = int(latest_row["value"])
+        last_sequence = int(last_row["value"]) if last_row else 0
+        last_sync_at = float(sync_at_row["value"]) if sync_at_row else 0.0
+
+        if role == "primary":
+            acknowledged = int(peer_row["last_ack_sequence"]) if peer_row else 0
+            peer_last_seen = float(peer_row["last_seen_at"]) if peer_row else 0.0
+            pending = max(0, latest_sequence - acknowledged) if peer_node_id else latest_sequence
+            peer_online = bool(peer_node_id and now - peer_last_seen <= 6.0)
+        elif role == "replica":
+            acknowledged = last_sequence
+            pending = int(local_outbox_count)
+            peer_online = bool(last_sync_at and now - last_sync_at <= 6.0)
+        else:
+            acknowledged = 0
+            pending = int(local_outbox_count)
+            peer_online = False
+
         return {
-            "node_id": self.config["node_id"],
-            "cluster_id": self.config.get("cluster_id", ""),
-            "role": self.config.get("role", "standalone"),
-            "primary_url": self.config.get("primary_url", ""),
-            "peer_node_id": self.config.get("peer_node_id", ""),
-            "latest_local_sequence": int(row["value"]),
+            "node_id": node_id,
+            "cluster_id": config.get("cluster_id", ""),
+            "role": role,
+            "primary_url": config.get("primary_url", ""),
+            "peer_node_id": peer_node_id,
+            "latest_local_sequence": latest_sequence,
             "last_applied_sequence": last_sequence,
+            "last_ack_sequence": acknowledged,
+            "last_sync_at": last_sync_at,
+            "peer_online": peer_online,
+            "outbox_events": pending,
             "bootstrap_complete": self._bootstrap_complete(),
-            "outbox_events": int(pending),
-            "paired": bool(self.config.get("cluster_id") and self.config.get("shared_secret")),
+            "paired": bool(config.get("cluster_id") and config.get("shared_secret")),
         }
 
     def _bootstrap_complete(self) -> bool:
@@ -479,6 +523,10 @@ class SyncEngine:
                 connection.execute(
                     "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
                 )
+                connection.execute(
+                    "UPDATE sync_meta SET value=? WHERE key='last_sync_at'",
+                    (str(time.time()),),
+                )
                 self._replace_heartbeats(connection, payload.get("heartbeats", []))
             finally:
                 connection.execute("UPDATE sync_meta SET value='0' WHERE key='apply_remote'")
@@ -557,6 +605,10 @@ class SyncEngine:
                     connection.execute(
                         "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
                         (str(last_sequence),),
+                    )
+                    connection.execute(
+                        "UPDATE sync_meta SET value=? WHERE key='last_sync_at'",
+                        (str(time.time()),),
                     )
                     self._replace_heartbeats(connection, heartbeats or [])
                 finally:
