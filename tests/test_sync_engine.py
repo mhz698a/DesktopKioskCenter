@@ -5,7 +5,13 @@ import unittest
 from pathlib import Path
 
 from database import Database
-from sync_engine import BootstrapConflictError, SyncEngine
+from sync_engine import (
+    BootstrapConflictError,
+    SyncEngine,
+    accept_pairing,
+    configure_primary,
+    load_sync_config,
+)
 
 
 class SyncEngineTests(unittest.TestCase):
@@ -48,6 +54,58 @@ class SyncEngineTests(unittest.TestCase):
             }
             for row in rows
         ]
+
+    def test_primary_pairing_code_is_six_digits_and_has_independent_secret(self):
+        config_path = Path(self.temp_dir.name) / "primary-sync.json"
+        pairing = configure_primary(config_path)
+        config = load_sync_config(config_path)
+
+        self.assertEqual(len(pairing["pairing_code"]), 6)
+        self.assertTrue(pairing["pairing_code"].isdigit())
+        self.assertGreaterEqual(len(config["shared_secret"]), 40)
+        self.assertNotEqual(config["shared_secret"], pairing["pairing_code"])
+        self.assertGreater(config["pairing_expires_at"], 0)
+
+    def test_pairing_code_is_one_time_and_persists_the_peer(self):
+        config_path = Path(self.temp_dir.name) / "primary-sync.json"
+        pairing = configure_primary(config_path)
+        config = load_sync_config(config_path)
+
+        ok, message = accept_pairing(
+            config,
+            "replica-test-node",
+            pairing["pairing_code"],
+            "http://192.168.1.11:7085",
+            config_path,
+        )
+        self.assertTrue(ok, message)
+
+        saved = load_sync_config(config_path)
+        self.assertEqual(saved["peer_node_id"], "replica-test-node")
+        self.assertEqual(saved["peer_url"], "http://192.168.1.11:7085")
+        self.assertEqual(saved["pairing_code"], "")
+        self.assertFalse(accept_pairing(
+            saved, "another-replica", pairing["pairing_code"], path=config_path
+        )[0])
+
+    def test_pairing_code_locks_after_five_failed_attempts(self):
+        config_path = Path(self.temp_dir.name) / "primary-sync.json"
+        pairing = configure_primary(config_path)
+        config = load_sync_config(config_path)
+
+        for expected_attempt in range(1, 5):
+            ok, message = accept_pairing(
+                config, "replica-test-node", "000000", path=config_path
+            )
+            self.assertFalse(ok)
+            self.assertIn(f"{expected_attempt} de 5", message)
+
+        ok, message = accept_pairing(
+            config, "replica-test-node", "000000", path=config_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("cinco intentos", message.lower())
+        self.assertGreater(config["pairing_locked_until"], 0)
 
     def test_insert_update_and_delete_are_replicated_in_sequence(self):
         student_id = self.primary.add_internal_student({
