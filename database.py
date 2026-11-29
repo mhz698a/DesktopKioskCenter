@@ -39,6 +39,8 @@ class Database:
     def __init__(self, db_path: Path | str | None = None, legacy_dir: Path | str | None = None):
         self.path = Path(db_path) if db_path is not None else DATABASE_FILE
         self.legacy_dir = Path(legacy_dir) if legacy_dir is not None else BASE_DIR
+        # Only the production database participates in remote write forwarding.
+        self._sync_forwarding_enabled = db_path is None
 
     @contextmanager
     def connection(self):
@@ -407,6 +409,8 @@ class Database:
         self._migrate_legacy_json()
         self._sync_faculty_catalog_from_records()
         self._sync_external_user_catalogs_from_records()
+        from sync_engine import install_sync_schema
+        install_sync_schema(self)
 
     def _sync_faculty_catalog_from_records(self) -> None:
         """Importa una sola vez las facultades de datos previos a este catálogo."""
@@ -1852,3 +1856,26 @@ class Database:
                 "by_type": self._as_dicts(by_type),
                 "by_result": self._as_dicts(by_result),
             }
+
+
+# Route mutating operations from a configured replica through the primary API.
+# Read methods continue to use the local replicated SQLite database.
+def _install_remote_write_forwarders():
+    from functools import wraps
+    from sync_engine import REMOTE_WRITE_METHODS, forward_database_write, load_sync_config
+
+    for method_name in REMOTE_WRITE_METHODS:
+        original = getattr(Database, method_name)
+
+        @wraps(original)
+        def forwarded(self, *args, __method=method_name, __original=original, **kwargs):
+            if getattr(self, "_sync_forwarding_enabled", False):
+                config = load_sync_config()
+                if config.get("role") == "replica":
+                    return forward_database_write(self, __method, args, kwargs)
+            return __original(self, *args, **kwargs)
+
+        setattr(Database, method_name, forwarded)
+
+
+_install_remote_write_forwarders()
