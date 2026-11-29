@@ -512,6 +512,9 @@ class SyncEngine:
             "outbox_events": pending,
             "bootstrap_complete": self._bootstrap_complete(),
             "paired": bool(config.get("cluster_id") and config.get("shared_secret")),
+            "epoch": int(config.get("epoch", 1)),
+            "promotion": config.get("promotion"),
+            "last_sync_age_seconds": max(0.0, now - last_sync_at) if last_sync_at else None,
         }
 
     def _bootstrap_complete(self) -> bool:
@@ -520,6 +523,87 @@ class SyncEngine:
                 "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
             ).fetchone()
             return bool(int(row["value"])) if row else False
+
+    def promote_replica_to_primary(self, path: Path | str | None = None, now: float | None = None) -> dict[str, Any]:
+        """Manually promotes a disconnected, fully bootstrapped replica.
+
+        This is an operator-controlled failover, not automatic consensus. The
+        previous primary must remain isolated until it is rejoined as a replica.
+        """
+        config = load_sync_config(path)
+        if config.get("role") != "replica":
+            raise ValueError("Solo una réplica puede promoverse a principal temporal.")
+        if not config.get("cluster_id") or not config.get("shared_secret"):
+            raise ValueError("La réplica no tiene un emparejamiento válido.")
+        previous_primary_id = str(config.get("primary_node_id") or "")
+        previous_primary_url = str(config.get("primary_url") or "").rstrip("/")
+        if not previous_primary_id or not previous_primary_url:
+            raise ValueError("Falta la identidad o dirección del principal anterior.")
+
+        current_time = float(now if now is not None else time.time())
+        with self.database.connection() as connection:
+            meta = {
+                row["key"]: row["value"]
+                for row in connection.execute(
+                    "SELECT key, value FROM sync_meta WHERE key IN ('bootstrap_complete', 'last_sequence', 'last_sync_at')"
+                ).fetchall()
+            }
+            bootstrap_complete = bool(int(meta.get("bootstrap_complete", "0")))
+            last_sequence = int(meta.get("last_sequence", "0"))
+            last_sync_at = float(meta.get("last_sync_at", "0"))
+            pending_local_events = int(connection.execute(
+                "SELECT COUNT(*) FROM sync_outbox"
+            ).fetchone()[0])
+
+        if not bootstrap_complete:
+            raise ValueError("La réplica todavía no terminó su sincronización inicial.")
+        if not last_sync_at:
+            raise ValueError("La réplica nunca ha confirmado una sincronización. No puede promoverse.")
+        if current_time - last_sync_at <= 6.0:
+            raise ValueError("El principal todavía aparece conectado. Espera a que se pierda el contacto antes de promover.")
+        if pending_local_events:
+            raise ValueError(
+                f"La réplica tiene {pending_local_events} eventos locales pendientes. "
+                "No se promoverá para evitar descartar cambios."
+            )
+
+        promotion = {
+            "type": "manual-failover",
+            "from_node_id": previous_primary_id,
+            "from_url": previous_primary_url,
+            "promoted_at": current_time,
+            "last_sync_at": last_sync_at,
+            "last_applied_sequence": last_sequence,
+        }
+        new_config = dict(config)
+        new_config.update({
+            "role": "primary",
+            "primary_node_id": str(config["node_id"]),
+            "primary_url": "",
+            "peer_node_id": previous_primary_id,
+            "peer_url": previous_primary_url,
+            "epoch": max(1, int(config.get("epoch", 1))) + 1,
+            "promotion": promotion,
+        })
+
+        # A replica's last_sequence refers to the former primary's journal.
+        # The promoted node starts a new journal at sequence zero.
+        with self.database.connection() as connection:
+            connection.execute("DELETE FROM sync_peer_state")
+            connection.execute("DELETE FROM sync_inbox")
+            connection.execute("UPDATE sync_meta SET value='0' WHERE key='last_sequence'")
+            connection.execute("UPDATE sync_meta SET value='' WHERE key='last_error'")
+
+        save_sync_config(new_config, path)
+        self.config.update(new_config)
+        return {
+            "node_id": new_config["node_id"],
+            "epoch": new_config["epoch"],
+            "previous_primary_node_id": previous_primary_id,
+            "previous_primary_url": previous_primary_url,
+            "last_sync_at": last_sync_at,
+            "last_applied_sequence": last_sequence,
+        }
 
     def latest_sequence(self) -> int:
         with self.database.connection() as connection:
@@ -601,11 +685,17 @@ class SyncEngine:
     def can_bootstrap(self) -> bool:
         return not self._local_data_exists()
 
-    def apply_snapshot(self, payload: dict[str, Any]) -> None:
+    def apply_snapshot(
+        self,
+        payload: dict[str, Any],
+        *,
+        allow_replace: bool = False,
+        clear_local_journal: bool = False,
+    ) -> None:
         snapshot = payload.get("snapshot")
         if not isinstance(snapshot, dict):
             raise ValueError("El snapshot recibido está incompleto.")
-        if self._local_data_exists():
+        if self._local_data_exists() and not allow_replace:
             raise BootstrapConflictError(
                 "Esta base ya contiene usuarios o historial. Se requiere consolidar esos datos antes del emparejamiento."
             )
@@ -628,6 +718,10 @@ class SyncEngine:
                             [tuple(row.get(column) for column in columns) for row in rows],
                         )
                 connection.execute("DELETE FROM sync_inbox")
+                if clear_local_journal:
+                    connection.execute("DELETE FROM sync_outbox")
+                    connection.execute("DELETE FROM sync_peer_state")
+                    connection.execute("DELETE FROM sync_conflicts")
                 connection.execute(
                     "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
                     (str(int(payload.get("sequence", 0))),),
@@ -788,6 +882,119 @@ class SyncEngine:
             self.apply_snapshot(payload)
             return 1
         return self.apply_events(payload.get("events", []), payload.get("heartbeats", []))
+
+
+def _backup_sqlite_database(database) -> Path:
+    """Creates a consistent SQLite backup before destructive node reintegration."""
+    database_path = Path(database.path)
+    if not database_path.is_file():
+        raise FileNotFoundError(f"No existe la base SQLite local: {database_path}")
+    backup_path = database_path.with_name(
+        f"{database_path.stem}.pre-rejoin-{int(time.time())}{database_path.suffix}"
+    )
+    with sqlite3.connect(str(database_path), timeout=10) as source:
+        with sqlite3.connect(str(backup_path), timeout=10) as target:
+            source.backup(target)
+    return backup_path
+
+
+def rejoin_as_replica(
+    database,
+    primary_url: str,
+    path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Safely replaces a former primary's database from the promoted authority.
+
+    The caller must keep this old node isolated from kiosk traffic until this
+    operation completes. The active primary must be the previously paired peer
+    and must advertise a strictly newer authority epoch.
+    """
+    import requests
+
+    config = load_sync_config(path)
+    if config.get("role") != "primary":
+        raise ValueError("Esta operación solo se utiliza en el antiguo nodo principal.")
+    if not config.get("cluster_id") or not config.get("shared_secret"):
+        raise ValueError("Esta instalación no pertenece a un grupo sincronizado.")
+    expected_primary_id = str(config.get("peer_node_id") or "")
+    if not expected_primary_id:
+        raise ValueError("No se encuentra la identidad del centro emparejado.")
+
+    url = check_primary_reachable(primary_url)
+    try:
+        status_response = requests.get(url + "/api/v1/sync/status", timeout=(3, 5))
+        remote_status = status_response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise SyncUnavailableError(f"No se pudo verificar el nuevo principal: {exc}") from exc
+    if status_response.status_code != 200:
+        raise SyncUnavailableError(f"El estado del nuevo principal respondió HTTP {status_response.status_code}.")
+    if remote_status.get("role") != "primary":
+        raise ValueError("El centro indicado no tiene autoridad principal.")
+    if str(remote_status.get("cluster_id") or "") != str(config.get("cluster_id") or ""):
+        raise ValueError("El centro indicado pertenece a otro grupo de sincronización.")
+    if str(remote_status.get("node_id") or "") != expected_primary_id:
+        raise ValueError("El centro indicado no es la réplica emparejada originalmente.")
+    remote_epoch = int(remote_status.get("epoch", 0))
+    if remote_epoch <= int(config.get("epoch", 1)):
+        raise ValueError(
+            "El centro remoto no anuncia una generación de autoridad más reciente. "
+            "No se modificó la base local."
+        )
+
+    body_obj = {
+        "node_id": config["node_id"],
+        "after_sequence": 0,
+        "bootstrap": True,
+    }
+    body = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sync_path = "/api/v1/sync/pull"
+    try:
+        response = requests.post(
+            url + sync_path,
+            data=body,
+            headers=_signed_headers(config, "POST", sync_path, body),
+            timeout=(3, 20),
+        )
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise SyncUnavailableError(f"No se pudo descargar la base del nuevo principal: {exc}") from exc
+    if response.status_code != 200 or not payload.get("ok") or not payload.get("bootstrap"):
+        raise SyncUnavailableError(
+            payload.get("message") or f"El nuevo principal no entregó un snapshot válido (HTTP {response.status_code})."
+        )
+
+    backup_path = _backup_sqlite_database(database)
+    engine = SyncEngine(database)
+    try:
+        engine.apply_snapshot(payload, allow_replace=True, clear_local_journal=True)
+        new_config = dict(config)
+        new_config.update({
+            "role": "replica",
+            "primary_url": url,
+            "primary_node_id": expected_primary_id,
+            "peer_node_id": "",
+            "peer_url": "",
+            "epoch": remote_epoch,
+            "promotion": None,
+        })
+        save_sync_config(new_config, path)
+    except Exception:
+        # Restore the old database if applying the snapshot or persisting the
+        # new role fails. The backup remains available for manual inspection.
+        database_path = Path(database.path)
+        with sqlite3.connect(str(backup_path), timeout=10) as source:
+            with sqlite3.connect(str(database_path), timeout=10) as target:
+                source.backup(target)
+        raise
+
+    engine.config.update(new_config)
+    return {
+        "node_id": new_config["node_id"],
+        "primary_node_id": expected_primary_id,
+        "epoch": remote_epoch,
+        "backup_path": str(backup_path),
+        "sequence": int(payload.get("sequence", 0)),
+    }
 
 
 def forward_database_write(database, method_name: str, args: tuple, kwargs: dict):
