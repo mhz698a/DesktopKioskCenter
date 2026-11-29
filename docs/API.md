@@ -88,7 +88,21 @@ Endpoint autenticado y restringido a una lista permitida de métodos de escritur
 
 Las peticiones de sincronización requieren encabezados HMAC con identidad del nodo, marca temporal, nonce y firma del cuerpo. Se rechazan nonces repetidos, peticiones fuera de la ventana temporal y nodos que no sean la réplica emparejada.
 
-**Regla operativa:** si el principal no está disponible, la réplica no convierte automáticamente su copia en una base de escritura. La promoción de autoridad es un procedimiento administrativo independiente y no está incluida en esta etapa.
+**Promoción manual durante una caída**
+
+La réplica puede asumir la autoridad aunque la computadora principal esté apagada y no pueda arrancar. En **Sincronización** se habilita **Promover a principal temporal** únicamente después de que la sincronización inicial terminó, existe al menos una sincronización confirmada, el último contacto supera el umbral de desconexión y no hay eventos locales pendientes.
+
+Antes de confirmar se muestra la hora de la última sincronización y la última secuencia aplicada. Los registros confirmados por el principal después de ese momento no están en la réplica y no pueden recuperarse si el disco del principal no está disponible. La promoción incrementa la generación de autoridad (`epoch`), convierte la réplica en principal y abre su base local a todas las escrituras: usuarios, catálogos, equipos, logs y estados de kioscos.
+
+Después de promover, desde **Equipos > Enviar IP a todas las PCs** se distribuye el nuevo orden de centros. Cada kiosco guarda las IP principal/secundaria y `cluster_epoch` en `%APPDATA%\\DesktopKiosk\\settings.ini`. En cada llamada central envía `X-Center-Epoch`. Un centro que pertenece a una generación más antigua devuelve HTTP 409 con `error=center_epoch_stale`; DesktopKiosk solo ante esa respuesta específica intenta el siguiente centro. No repite una mutación ante un error HTTP normal.
+
+**Reintegración del principal anterior**
+
+La computadora anterior debe permanecer apagada o físicamente aislada de la red de kioscos hasta completar este procedimiento. En ella se abre **Sincronización > Reintegrar como réplica**, se indica la dirección del principal temporal y se confirma que está aislada. El programa verifica que el destino sea el nodo emparejado, pertenezca al mismo grupo y anuncie una generación superior. Antes de reemplazar datos crea un respaldo de SQLite `*.pre-rejoin-*.sqlite3`; después descarga y aplica un snapshot completo y configura la instalación anterior como réplica.
+
+Al terminar, el antiguo principal vuelve a reenviar sus escrituras al principal temporal y recibe sus cambios. Se puede distribuir de nuevo la configuración de centros a los kioscos si cambió alguna dirección.
+
+No se ejecuta failover automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige mantener aislado el principal anterior hasta su reintegración para evitar dos autoridades de escritura simultáneas.
 
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
