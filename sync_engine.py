@@ -108,36 +108,83 @@ def save_sync_config(config: dict[str, Any], path: Path | str | None = None) -> 
     temporary.replace(config_path)
 
 
-def _derive_secret(cluster_id: str, pairing_code: str) -> str:
-    return hashlib.sha256(f"DesktopKioskCenter:{cluster_id}:{pairing_code}".encode("utf-8")).hexdigest()
-
-
 def configure_primary(path: Path | str | None = None) -> dict[str, str]:
     """Activates this installation as primary and returns a one-time pairing code."""
     config = load_sync_config(path)
     if config.get("role") == "replica":
         raise ValueError("Una réplica no puede convertirse en principal sin promoción explícita.")
-    pairing_code = secrets.token_urlsafe(32)
+    pairing_code = f"{secrets.randbelow(1_000_000):06d}"
     cluster_id = config.get("cluster_id") or str(uuid.uuid4())
+    expires_at = time.time() + 300
+    # The pairing PIN is only a short-lived one-time gate. The HMAC key is
+    # independent, random and high entropy; it is never derived from six digits.
+    shared_secret = secrets.token_urlsafe(48)
     config.update({
         "cluster_id": cluster_id,
         "role": "primary",
         "primary_url": "",
         "primary_node_id": config["node_id"],
         "peer_node_id": "",
-        "shared_secret": _derive_secret(cluster_id, pairing_code),
+        "peer_url": "",
+        "shared_secret": shared_secret,
         "pairing_code": pairing_code,
+        "pairing_expires_at": expires_at,
+        "pairing_attempts": 0,
+        "pairing_locked_until": 0,
         "epoch": max(1, int(config.get("epoch", 1))),
     })
     save_sync_config(config, path)
-    return {"node_id": config["node_id"], "cluster_id": cluster_id, "pairing_code": pairing_code}
+    return {
+        "node_id": config["node_id"],
+        "cluster_id": cluster_id,
+        "pairing_code": pairing_code,
+        "expires_at": expires_at,
+    }
 
 
-def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str, peer_url: str = "") -> tuple[bool, str]:
+def accept_pairing(
+    config: dict[str, Any],
+    node_id: str,
+    pairing_code: str,
+    peer_url: str = "",
+    path: Path | str | None = None,
+) -> tuple[bool, str]:
+    now = time.time()
     if config.get("role") != "primary" or not config.get("pairing_code"):
         return False, "El nodo principal no está abierto para emparejamiento."
-    if not hmac.compare_digest(str(config.get("pairing_code")), str(pairing_code)):
-        return False, "El código de emparejamiento no es válido."
+
+    expires_at = float(config.get("pairing_expires_at") or 0)
+    if not expires_at or now > expires_at:
+        config["pairing_code"] = ""
+        config["pairing_expires_at"] = 0
+        save_sync_config(config, path)
+        return False, "El código de emparejamiento expiró. Genera uno nuevo en el nodo principal."
+
+    locked_until = float(config.get("pairing_locked_until") or 0)
+    if now < locked_until:
+        remaining = max(1, int(locked_until - now))
+        return False, f"Demasiados intentos. Espera {remaining} segundos o genera un código nuevo."
+
+    attempts = int(config.get("pairing_attempts") or 0)
+    if attempts >= 5:
+        # Five failed guesses lock this PIN for one minute.
+        config["pairing_locked_until"] = now + 60
+        config["pairing_attempts"] = 0
+        save_sync_config(config, path)
+        return False, "Se agotaron los cinco intentos. El código quedó bloqueado durante un minuto."
+
+    normalized_code = str(pairing_code or "").strip()
+    if not hmac.compare_digest(str(config.get("pairing_code")), normalized_code):
+        attempts += 1
+        config["pairing_attempts"] = attempts
+        if attempts >= 5:
+            config["pairing_locked_until"] = now + 60
+            config["pairing_attempts"] = 0
+            save_sync_config(config, path)
+            return False, "Código incorrecto. Se agotaron los cinco intentos; genera un código nuevo o espera un minuto."
+        save_sync_config(config, path)
+        return False, f"Código incorrecto. Intento {attempts} de 5."
+
     existing_peer = str(config.get("peer_node_id") or "")
     if existing_peer and existing_peer != node_id:
         return False, "Este grupo ya tiene una réplica emparejada."
@@ -147,45 +194,94 @@ def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str, peer
     config["peer_node_id"] = node_id
     config["peer_url"] = advertised_url
     config["pairing_code"] = ""
-    save_sync_config(config)
+    config["pairing_expires_at"] = 0
+    config["pairing_attempts"] = 0
+    config["pairing_locked_until"] = 0
+    save_sync_config(config, path)
     return True, ""
 
-
-def join_primary(primary_url: str, pairing_code: str, path: Path | str | None = None, advertised_url: str = "") -> dict[str, Any]:
+def join_primary(
+    primary_url: str,
+    pairing_code: str,
+    path: Path | str | None = None,
+    advertised_url: str = "",
+) -> dict[str, Any]:
     import requests
-    """Pairs a fresh replica with the primary using the one-time pairing code."""
+
+    """Pairs a replica with a primary after an explicit TCP/API preflight."""
     config = load_sync_config(path)
     if config.get("role") == "primary":
         raise ValueError("Un nodo principal no puede emparejarse como réplica.")
     url = str(primary_url or "").strip().rstrip("/")
     if not url.startswith(("http://", "https://")):
         raise ValueError("La dirección del principal debe comenzar con http:// o https://.")
-    body = {"node_id": config["node_id"], "pairing_code": str(pairing_code or ""), "peer_url": str(advertised_url or "")}
+    code = str(pairing_code or "").strip()
+    if not code.isdigit() or len(code) != 6:
+        raise ValueError("El código debe contener exactamente seis dígitos.")
+
+    # Diagnose reachability before asking the primary to validate the PIN.
+    try:
+        health = requests.get(f"{url}/ping", timeout=(3, 3))
+    except requests.exceptions.ConnectTimeout as exc:
+        raise SyncUnavailableError(
+            f"Tiempo de conexión agotado con {url}. El código todavía no se ha comprobado. "
+            "Verifica que DesktopKioskCenter principal esté abierto, que ambas PCs estén en la misma "
+            "red y que el Firewall de Windows permita conexiones TCP entrantes al puerto 7085."
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise SyncUnavailableError(
+            f"No se pudo abrir una conexión con {url}. Comprueba la IP, el puerto 7085, "
+            "que el servidor REST esté iniciado y la regla de entrada del Firewall de Windows."
+        ) from exc
+    except requests.RequestException as exc:
+        raise SyncUnavailableError(f"No se pudo verificar el servicio del principal en {url}: {exc}") from exc
+
+    if health.status_code != 200:
+        raise SyncUnavailableError(
+            f"{url}/ping respondió HTTP {health.status_code}, pero no confirmó el servicio de DesktopKioskCenter."
+        )
+
+    body = {
+        "node_id": config["node_id"],
+        "pairing_code": code,
+        "peer_url": str(advertised_url or ""),
+    }
     try:
         response = requests.post(f"{url}/api/v1/sync/pair", json=body, timeout=(3, 8))
     except requests.RequestException as exc:
-        raise SyncUnavailableError(f"No se pudo contactar al principal: {exc}") from exc
+        raise SyncUnavailableError(
+            f"El servicio responde en {url}, pero falló la petición de emparejamiento: {exc}"
+        ) from exc
     try:
         result = response.json()
     except ValueError as exc:
         raise SyncUnavailableError("El principal devolvió una respuesta inválida.") from exc
     if response.status_code != 200 or not result.get("ok"):
         raise ValueError(result.get("message") or f"El emparejamiento falló (HTTP {response.status_code}).")
+
     cluster_id = str(result["cluster_id"])
+    shared_secret = str(result.get("shared_secret") or "")
+    if len(shared_secret) < 40:
+        raise SyncUnavailableError("El principal no entregó una clave de sincronización válida. Genera un código nuevo.")
     config.update({
         "cluster_id": cluster_id,
         "role": "replica",
         "primary_url": url,
         "primary_node_id": str(result["primary_node_id"]),
         "peer_node_id": "",
-        "shared_secret": _derive_secret(cluster_id, str(pairing_code)),
+        "peer_url": "",
+        "shared_secret": shared_secret,
         "pairing_code": "",
+        "pairing_expires_at": 0,
         "epoch": int(result.get("epoch", 1)),
         "poll_interval_seconds": 1.5,
     })
     save_sync_config(config, path)
-    return {"node_id": config["node_id"], "cluster_id": cluster_id, "primary_node_id": config["primary_node_id"]}
-
+    return {
+        "node_id": config["node_id"],
+        "cluster_id": cluster_id,
+        "primary_node_id": config["primary_node_id"],
+    }
 
 def _signed_headers(config: dict[str, Any], method: str, path: str, body: bytes) -> dict[str, str]:
     timestamp = str(int(time.time()))
