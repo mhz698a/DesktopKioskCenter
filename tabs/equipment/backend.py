@@ -15,6 +15,8 @@ from database import Database
 from tabs.equipment.bulk_dialog import BulkEquipmentDialog
 from utils import load_kiosks, save_kiosks
 from css.cQDialogs import cQDlg, cQMsgBox
+from urllib.parse import urlparse
+from sync_engine import load_sync_config
 
 class EquipmentBackend(QObject):
     def __init__(self, view, threadpool, parent=None, database=None):
@@ -342,38 +344,60 @@ class EquipmentBackend(QObject):
             f"Se eliminaron {len(previous_kiosks)} PCs y sus estados de heartbeat.",
         )
 
+    def _get_center_addresses(self):
+        """Devuelve (principal, secundaria) según el rol configurado en esta PC."""
+        main_window = self.parent()
+        detect_server_ip = getattr(main_window, "detect_server_ip", None)
+        if not callable(detect_server_ip):
+            raise ValueError("No se pudo determinar la IP de esta computadora.")
+
+        local_ip = detect_server_ip()
+        if not local_ip or local_ip == "No disponible":
+            raise ValueError("No se pudo determinar la IP de esta computadora.")
+
+        config = load_sync_config()
+        role = config.get("role", "standalone")
+        if role == "replica":
+            primary_ip = urlparse(str(config.get("primary_url") or "")).hostname or ""
+            secondary_ip = local_ip
+        elif role == "primary":
+            primary_ip = local_ip
+            secondary_ip = urlparse(str(config.get("peer_url") or "")).hostname or ""
+        else:
+            primary_ip = local_ip
+            secondary_ip = ""
+
+        if not primary_ip:
+            raise ValueError("No se encuentra configurada la dirección del centro principal.")
+        if secondary_ip == primary_ip:
+            secondary_ip = ""
+        return primary_ip, secondary_ip
+
     def send_server_ip_to_all(self):
-        """Confirma y envía la IP central a todos los equipos configurados."""
+        """Distribuye ambas direcciones del centro a todos los kioscos."""
         if self._closing:
             return
         if not self.kiosks:
             cQMsgBox.information(
-                self.view, "Sin equipos", "No hay PCs registradas para enviarles la IP."
+                self.view, "Sin equipos", "No hay PCs registradas para enviarles las direcciones."
             )
             return
 
-        main_window = self.parent()
-        detect_server_ip = getattr(main_window, "detect_server_ip", None)
-        if not callable(detect_server_ip):
-            cQMsgBox.critical(
-                self.view, "Error al obtener la IP", "No se pudo determinar la IP del servidor."
-            )
-            return
-        server_ip = detect_server_ip()
-        if not server_ip or server_ip == "No disponible":
-            cQMsgBox.critical(
-                self.view, "Error al obtener la IP", "No se pudo determinar la IP del servidor."
-            )
+        try:
+            primary_ip, secondary_ip = self._get_center_addresses()
+        except ValueError as exc:
+            cQMsgBox.critical(self.view, "Error al obtener las direcciones", str(exc))
             return
 
+        secondary_label = secondary_ip or "sin configurar"
         answer = cQMsgBox.question(
             self.view,
-            "Enviar IP del servidor central a todas las PCs",
-            f"Se enviará la IP de este servidor central ({server_ip}) a las "
-            f"{len(self.kiosks)} PCs/kioscos configurados. Cada equipo guardará esta dirección "
-            "para comunicarse con DesktopKioskCenter y reportar su estado y accesos. "
-            "Esta acción no cambia la IP de red de las PCs. Los equipos que no respondan "
-            "se reportarán como fallidos. ¿Deseas continuar?",
+            "Enviar direcciones de los centros a todas las PCs",
+            f"Se distribuirán estas direcciones a los {len(self.kiosks)} kioscos:\n\n"
+            f"Principal: {primary_ip}\nSecundaria: {secondary_label}\n\n"
+            "Cada equipo guardará ambas direcciones para intentar primero el centro principal "
+            "y recurrir al secundario cuando no obtenga conexión. Esta acción no cambia las "
+            "direcciones de red de los kioscos. ¿Deseas continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -381,7 +405,11 @@ class EquipmentBackend(QObject):
             return
 
         worker = BulkReceiveIPWorker(
-            list(self.kiosks), self._auth_headers(), server_ip, max_workers=8
+            list(self.kiosks),
+            self._auth_headers(),
+            primary_ip,
+            secondary_ip,
+            max_workers=8,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
@@ -531,22 +559,11 @@ class EquipmentBackend(QObject):
         if self._closing or index is None or not 0 <= index < len(self.kiosks):
             return
 
-        main_window = self.parent()
-        detect_server_ip = getattr(main_window, "detect_server_ip", None)
-        if not callable(detect_server_ip):
+        try:
+            primary_ip, secondary_ip = self._get_center_addresses()
+        except ValueError as exc:
             cQMsgBox.critical(
-                self.view,
-                "Error al obtener la IP",
-                "No se pudo determinar la IP del servidor.",
-            )
-            return
-
-        server_ip = detect_server_ip()
-        if not server_ip or server_ip == "No disponible":
-            cQMsgBox.critical(
-                self.view,
-                "Error al obtener la IP",
-                "No se pudo determinar la IP del servidor.",
+                self.view, "Error al obtener las direcciones", str(exc)
             )
             return
 
@@ -555,7 +572,8 @@ class EquipmentBackend(QObject):
             kiosk,
             self._base_url(kiosk),
             self._auth_headers(),
-            server_ip,
+            primary_ip,
+            secondary_ip,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
