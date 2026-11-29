@@ -222,7 +222,7 @@ class SyncSettingsDialog(QDialog):
                 "el puerto TCP 7085 esté permitido en el Firewall de Windows.\n\n"
                 "En el equipo principal, abre PowerShell como administrador y ejecuta:\n"
                 "New-NetFirewallRule -DisplayName \"DesktopKioskCenter TCP 7085\" "
-                "-Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -Profile Private",
+                "-Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -RemoteAddress LocalSubnet -Profile Any",
             )
             return
 
