@@ -1,10 +1,11 @@
 import ipaddress
 import socket
 import platform
+from urllib.parse import urlparse
 
 import pywinstyles
 from PyQt6.QtCore import QDate, QTime, QTimer, QThreadPool, Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
 
 from css.apply_qss import apply_css_sheet
 from database import Database
@@ -19,6 +20,7 @@ from tabs.internal_staff.build import InternalStaffTab
 from faculty_catalog_dialog import FacultyCatalogDialog
 from external_user_catalog_dialog import ExternalUserCatalogDialog
 from sync_settings_dialog import SyncSettingsDialog
+from sync_engine import load_sync_config
 from tabs.received_logins.backend import ReceivedLoginsBackend
 from tabs.received_logins.build import ReceivedLoginsTab
 from tabs.access_logs.backend import AccessLogsBackend
@@ -68,21 +70,23 @@ class MainWindow(QMainWindow):
         self.date_label.setObjectName("dateLabel")
         self.server_ip_label = QLabel("IP del servidor: detectando…", header)
         self.server_ip_label.setObjectName("serverIpLabel")
+        self.peer_ip_label = QLabel("Equipo Único", header)
+        self.peer_ip_label.setObjectName("peerCenterLabel")
 
-        for label in (self.clock_label, self.date_label, self.server_ip_label):
+        for label in (
+            self.clock_label,
+            self.date_label,
+            self.server_ip_label,
+            self.peer_ip_label,
+        ):
             label.setAlignment(Qt.AlignmentFlag.AlignRight)
 
         right_header.addWidget(self.clock_label)
         right_header.addWidget(self.date_label)
         right_header.addWidget(self.server_ip_label)
-        self.sync_settings_button = QPushButton("Sincronización", header)
-        self.sync_settings_button.setToolTip(
-            "Configura el nodo principal o conecta esta instalación como réplica."
-        )
-        self.sync_settings_button.clicked.connect(self.open_sync_settings)
+        right_header.addWidget(self.peer_ip_label)
 
         header_layout.addWidget(self.application_title, 1)
-        header_layout.addWidget(self.sync_settings_button)
         header_layout.addLayout(right_header)
 
         self.tabs = QTabWidget(root)
@@ -112,6 +116,7 @@ class MainWindow(QMainWindow):
         self.equipment_backend = EquipmentBackend(
             self.equipment_tab, self.threadpool, self, database=self.database
         )
+        self.equipment_tab.sync_settings_requested.connect(self.open_sync_settings)
         self.internal_students_backend = InternalStudentsBackend(
             self.internal_students_tab, self.database, self,
             threadpool=self.threadpool,
@@ -253,11 +258,28 @@ class MainWindow(QMainWindow):
     def open_sync_settings(self):
         dialog = SyncSettingsDialog(self.database, self)
         dialog.exec()
+        self.update_server_ip()
 
     def update_server_ip(self):
         self.server_ip_label.setText(
             f"IP del servidor: {self.detect_server_ip()}"
         )
+        try:
+            config = load_sync_config()
+            role = config.get("role", "standalone")
+            if role == "primary":
+                peer_url = str(config.get("peer_url") or "")
+            elif role == "replica":
+                peer_url = str(config.get("primary_url") or "")
+            else:
+                peer_url = ""
+
+            peer_ip = urlparse(peer_url).hostname if peer_url else ""
+            self.peer_ip_label.setText(
+                f"Equipo emparejado: {peer_ip}" if peer_ip else "Equipo Único"
+            )
+        except Exception:
+            self.peer_ip_label.setText("Estado de emparejamiento no disponible")
 
     def closeEvent(self, event):
         self._closing = True
