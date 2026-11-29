@@ -92,7 +92,10 @@ class SyncSettingsDialog(QDialog):
             connection = "Sin configurar"
         elif status.get("peer_online"):
             connection = "Conectado"
-        elif status.get("bootstrap_complete"):
+        elif (
+            (config.get("role") == "primary" and status.get("peer_last_seen_at"))
+            or status.get("bootstrap_complete")
+        ):
             connection = "Desconectado"
         else:
             connection = "Esperando sincronización inicial"
