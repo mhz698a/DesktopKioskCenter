@@ -38,7 +38,7 @@ class EquipmentBackend(QObject):
         if token_changed:
             try:
                 self._save_kiosks()
-            except OSError:
+            except Exception:
                 pass
 
         self.view.add_single_requested.connect(self.add_single)
@@ -335,7 +335,7 @@ class EquipmentBackend(QObject):
             self.kiosks = previous_kiosks
             try:
                 self._save_kiosks()
-            except OSError:
+            except Exception:
                 pass
             cQMsgBox.critical(
                 self.view,
