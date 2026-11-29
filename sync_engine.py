@@ -286,6 +286,7 @@ def install_sync_schema(database) -> None:
             );
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('apply_remote', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sequence', '0');
+            INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('bootstrap_complete', '0');
             """
         )
         for table, (primary_key, columns) in SYNC_TABLES.items():
@@ -352,9 +353,17 @@ class SyncEngine:
             "peer_node_id": self.config.get("peer_node_id", ""),
             "latest_local_sequence": int(row["value"]),
             "last_applied_sequence": last_sequence,
+            "bootstrap_complete": self._bootstrap_complete(),
             "outbox_events": int(pending),
             "paired": bool(self.config.get("cluster_id") and self.config.get("shared_secret")),
         }
+
+    def _bootstrap_complete(self) -> bool:
+        with self.database.connection() as connection:
+            row = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
+            ).fetchone()
+            return bool(int(row["value"])) if row else False
 
     def latest_sequence(self) -> int:
         with self.database.connection() as connection:
@@ -466,6 +475,9 @@ class SyncEngine:
                 connection.execute(
                     "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
                     (str(int(payload.get("sequence", 0))),),
+                )
+                connection.execute(
+                    "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
                 )
                 self._replace_heartbeats(connection, payload.get("heartbeats", []))
             finally:
@@ -581,10 +593,14 @@ class SyncEngine:
         with self.database.connection() as connection:
             row = connection.execute("SELECT value FROM sync_meta WHERE key='last_sequence'").fetchone()
             last_sequence = int(row["value"]) if row else 0
+            bootstrap_row = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
+            ).fetchone()
+            bootstrap_complete = bool(int(bootstrap_row["value"])) if bootstrap_row else False
         body_obj = {
             "node_id": config["node_id"],
             "after_sequence": last_sequence,
-            "bootstrap": last_sequence == 0,
+            "bootstrap": not bootstrap_complete,
         }
         body = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         path = "/api/v1/sync/pull"
