@@ -19,6 +19,7 @@ import time
 from sync_engine import (
     SyncEngine,
     configure_primary,
+    check_primary_reachable,
     join_primary,
     load_sync_config,
 )
@@ -171,10 +172,10 @@ class SyncSettingsDialog(QDialog):
             "Grupo principal creado",
             "Esta computadora es ahora el nodo principal. En la segunda computadora "
             "selecciona «Conectar como réplica» e introduce estos datos:\n\n"
-            f"Dirección del principal: http://{self._local_ip()}:7085\n"
-            f"Código de emparejamiento:\n{pairing['pairing_code']}\n\n"
-            "El código se acepta una sola vez. Mantén abierta esta aplicación durante "
-            "el emparejamiento.",
+            f"Dirección del principal: http://{local_ip}:7085\n"
+            f"Código de seis dígitos: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\n\n"
+            "El código vence en cinco minutos, admite hasta cinco intentos y solo se utiliza "
+            "una vez. Introduce la dirección y el código en el segundo centro.",
         )
         self.refresh_status()
 
@@ -191,18 +192,12 @@ class SyncSettingsDialog(QDialog):
 
         primary_url, ok = self._get_text(
             "Dirección del principal",
-            "Introduce la dirección que muestra DesktopKioskCenter principal:",
+            "Introduce la dirección LAN que muestra el nodo principal:",
             "http://192.168.1.10:7085",
         )
         if not ok or not primary_url.strip():
             return
-        pairing_code, ok = self._get_text(
-            "Código de emparejamiento",
-            "Introduce el código de un solo uso generado en el principal:",
-            "",
-        )
-        if not ok or not pairing_code.strip():
-            return
+
         local_ip = self._local_ip()
         try:
             ipaddress.IPv4Address(local_ip)
@@ -211,14 +206,45 @@ class SyncSettingsDialog(QDialog):
                 self,
                 "Dirección de red no disponible",
                 "Esta computadora no tiene una dirección IPv4 LAN válida. "
-                "Conéctala a la red local antes de emparejarla.",
+                "Conéctala a la misma red local antes de emparejarla.",
+            )
+            return
+
+        try:
+            normalized_url = check_primary_reachable(primary_url.strip())
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "El principal no es accesible",
+                f"No se pudo conectar con el servicio REST del principal.\n\n{exc}\n\n"
+                "El código de emparejamiento todavía no se ha solicitado ni validado. "
+                "Comprueba que el programa esté abierto en la otra computadora y que "
+                "el puerto TCP 7085 esté permitido en el Firewall de Windows.",
+            )
+            return
+
+        pairing_code, ok = self._get_text(
+            "Código de emparejamiento",
+            "Introduce los seis dígitos que aparecen en el nodo principal:",
+            "",
+        )
+        if not ok:
+            return
+        pairing_code = pairing_code.strip()
+        if not pairing_code.isdigit() or len(pairing_code) != 6:
+            QMessageBox.warning(
+                self,
+                "Código inválido",
+                "El código debe contener exactamente seis dígitos.",
             )
             return
 
         try:
             result = join_primary(
-                primary_url.strip(), pairing_code.strip(),
+                normalized_url,
+                pairing_code,
                 advertised_url=f"http://{local_ip}:7085",
+                preflight_checked=True,
             )
         except Exception as exc:
             QMessageBox.critical(
@@ -237,6 +263,7 @@ class SyncSettingsDialog(QDialog):
             f"Identidad de réplica: {result['node_id']}",
         )
         self.refresh_status()
+
 
     @staticmethod
     def _get_text(title, label, default):
