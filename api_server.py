@@ -393,6 +393,11 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         if not node_id or len(node_id) > 100 or not pairing_code:
             return jsonify({"ok": False, "message": "Faltan los datos de emparejamiento."}), 400
         peer_url = str(payload.get("peer_url") or "").strip()
+        if not re.fullmatch(r"\d{6}", pairing_code):
+            return jsonify({
+                "ok": False,
+                "message": "El código de emparejamiento debe contener seis dígitos.",
+            }), 400
         ok, message = accept_pairing(sync_engine.config, node_id, pairing_code, peer_url)
         if not ok:
             return jsonify({"ok": False, "message": message}), 403
@@ -400,6 +405,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             "ok": True,
             "cluster_id": sync_engine.config["cluster_id"],
             "primary_node_id": sync_engine.config["node_id"],
+            "shared_secret": sync_engine.config["shared_secret"],
             "epoch": int(sync_engine.config.get("epoch", 1)),
         }), 200
 
