@@ -318,6 +318,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        sync_engine.config.update(load_sync_config())
         node_id = str(payload.get("node_id") or "").strip()
         pairing_code = str(payload.get("pairing_code") or "")
         if not node_id or len(node_id) > 100 or not pairing_code:
@@ -335,9 +336,11 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
     @app.get("/api/v1/sync/status")
     def sync_status():
         """Devuelve estado local, sin exponer credenciales ni secretos."""
+        sync_engine.config.update(load_sync_config())
         return jsonify(sync_engine.status()), 200
 
     def authorize_sync_request():
+        sync_engine.config.update(load_sync_config())
         if not verify_sync_request(request, sync_engine.config, database):
             return jsonify({"ok": False, "message": "Solicitud de sincronización no autorizada."}), 403
         return None
@@ -525,6 +528,8 @@ class ApiServer:
         """Marca como offline a los clientes tras cuatro segundos sin heartbeat."""
         while not self._heartbeat_monitor_stop.wait(0.25):
             try:
+                if load_sync_config().get("role") == "replica":
+                    continue
                 self.database.mark_stale_kiosks_offline(timeout_seconds=4.0)
             except Exception:
                 logger.exception("No se pudo actualizar el estado de kioscos inactivos.")
@@ -540,21 +545,21 @@ class ApiServer:
             daemon=True,
         )
         self._thread.start()
-        if self.sync_engine.config.get("role") != "replica":
-            self._heartbeat_monitor_thread = threading.Thread(
-                target=self._monitor_stale_heartbeats,
-                name="DesktopKioskCenter-HeartbeatMonitor",
-                daemon=True,
-            )
-            self._heartbeat_monitor_thread.start()
-        else:
-            replicator = SyncReplicator(self.sync_engine, self._heartbeat_monitor_stop)
-            self._sync_replicator_thread = threading.Thread(
-                target=replicator.run,
-                name="DesktopKioskCenter-SyncReplicator",
-                daemon=True,
-            )
-            self._sync_replicator_thread.start()
+        self._heartbeat_monitor_thread = threading.Thread(
+            target=self._monitor_stale_heartbeats,
+            name="DesktopKioskCenter-HeartbeatMonitor",
+            daemon=True,
+        )
+        self._heartbeat_monitor_thread.start()
+        # The loop stays resident so a node configured from the UI can start
+        # replicating without requiring an application restart.
+        replicator = SyncReplicator(self.sync_engine, self._heartbeat_monitor_stop)
+        self._sync_replicator_thread = threading.Thread(
+            target=replicator.run,
+            name="DesktopKioskCenter-SyncReplicator",
+            daemon=True,
+        )
+        self._sync_replicator_thread.start()
 
     def stop(self):
         self._heartbeat_monitor_stop.set()
