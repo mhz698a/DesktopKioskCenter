@@ -52,6 +52,44 @@ class ApiTests(unittest.TestCase):
             "message": "El correo electrónico o expediente ya se encuentra registrado. Inicie sesión.",
         })
 
+    def test_repeated_login_request_id_deduplicates_both_audit_tables(self):
+        self.db.add_internal_student({
+            "nombres": "Lucía",
+            "apellidos": "Prueba",
+            "email": "lucia.retry@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "RETRY-100",
+        })
+        headers = {"X-Request-ID": "webview-request-123"}
+
+        payload = {
+            "action": "unlock_login",
+            "data": {
+                "usuario": "lucia.retry@example.com",
+                "contrasena": "provided-by-kiosk",
+            },
+        }
+        first = self.client.post(
+            "/api/v1/auth-client-pc/login", json=payload, headers=headers
+        )
+        second = self.client.post(
+            "/api/v1/auth-client-pc/login", json=payload, headers=headers
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+
+        with self.db.connection() as connection:
+            received_count = connection.execute(
+                "SELECT COUNT(*) FROM received_logins WHERE request_id=?",
+                ("webview-request-123",),
+            ).fetchone()[0]
+            access_count = connection.execute(
+                "SELECT COUNT(*) FROM access_logs WHERE request_id=?",
+                ("webview-request-123",),
+            ).fetchone()[0]
+        self.assertEqual(received_count, 1)
+        self.assertEqual(access_count, 1)
+
     def test_login_is_not_confirmed_when_access_audit_cannot_be_persisted(self):
         self.db.add_internal_student({
             "nombres": "Ana",
