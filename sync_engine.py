@@ -462,6 +462,9 @@ class SyncEngine:
             local_outbox_count = connection.execute(
                 "SELECT COUNT(*) FROM sync_outbox"
             ).fetchone()[0]
+            sync_conflict_count = connection.execute(
+                "SELECT COUNT(*) FROM sync_conflicts"
+            ).fetchone()[0]
             last_row = connection.execute(
                 "SELECT value FROM sync_meta WHERE key='last_sequence'"
             ).fetchone()
@@ -510,6 +513,7 @@ class SyncEngine:
             "peer_online": peer_online,
             "last_error": str(error_row["value"]) if error_row else "",
             "outbox_events": pending,
+            "sync_conflicts": int(sync_conflict_count),
             "bootstrap_complete": self._bootstrap_complete(),
             "paired": bool(config.get("cluster_id") and config.get("shared_secret")),
             "epoch": int(config.get("epoch", 1)),
@@ -554,6 +558,9 @@ class SyncEngine:
             pending_local_events = int(connection.execute(
                 "SELECT COUNT(*) FROM sync_outbox"
             ).fetchone()[0])
+            unresolved_conflicts = int(connection.execute(
+                "SELECT COUNT(*) FROM sync_conflicts"
+            ).fetchone()[0])
 
         if not bootstrap_complete:
             raise ValueError("La réplica todavía no terminó su sincronización inicial.")
@@ -565,6 +572,11 @@ class SyncEngine:
             raise ValueError(
                 f"La réplica tiene {pending_local_events} eventos locales pendientes. "
                 "No se promoverá para evitar descartar cambios."
+            )
+        if unresolved_conflicts:
+            raise ValueError(
+                f"La réplica tiene {unresolved_conflicts} conflictos de sincronización sin resolver. "
+                "Corrige esos conflictos antes de promover."
             )
 
         promotion = {
