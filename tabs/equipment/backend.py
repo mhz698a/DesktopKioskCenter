@@ -378,7 +378,8 @@ class EquipmentBackend(QObject):
             raise ValueError("No se encuentra configurada la dirección del centro principal.")
         if secondary_ip == primary_ip:
             secondary_ip = ""
-        return primary_ip, secondary_ip
+        epoch = max(1, int(config.get("epoch", 1)))
+        return primary_ip, secondary_ip, epoch
 
     def send_server_ip_to_all(self):
         """Distribuye ambas direcciones del centro a todos los kioscos."""
@@ -391,7 +392,7 @@ class EquipmentBackend(QObject):
             return
 
         try:
-            primary_ip, secondary_ip = self._get_center_addresses()
+            primary_ip, secondary_ip, cluster_epoch = self._get_center_addresses()
         except ValueError as exc:
             cQMsgBox.critical(self.view, "Error al obtener las direcciones", str(exc))
             return
@@ -401,7 +402,8 @@ class EquipmentBackend(QObject):
             self.view,
             "Enviar direcciones de los centros a todas las PCs",
             f"Se distribuirán estas direcciones a los {len(self.kiosks)} kioscos:\n\n"
-            f"Principal: {primary_ip}\nSecundaria: {secondary_label}\n\n"
+            f"Principal: {primary_ip}\nSecundaria: {secondary_label}\n"
+            f"Generación de autoridad: {cluster_epoch}.\n\n"
             "Cada equipo guardará ambas direcciones para intentar primero el centro principal "
             "y recurrir al secundario cuando no obtenga conexión. Esta acción no cambia las "
             "direcciones de red de los kioscos. ¿Deseas continuar?",
@@ -417,6 +419,7 @@ class EquipmentBackend(QObject):
             primary_ip,
             secondary_ip,
             max_workers=8,
+            cluster_epoch=cluster_epoch,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
@@ -567,7 +570,7 @@ class EquipmentBackend(QObject):
             return
 
         try:
-            primary_ip, secondary_ip = self._get_center_addresses()
+            primary_ip, secondary_ip, cluster_epoch = self._get_center_addresses()
         except ValueError as exc:
             cQMsgBox.critical(
                 self.view, "Error al obtener las direcciones", str(exc)
@@ -581,6 +584,7 @@ class EquipmentBackend(QObject):
             self._auth_headers(),
             primary_ip,
             secondary_ip,
+            cluster_epoch=cluster_epoch,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
