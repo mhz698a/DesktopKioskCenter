@@ -118,6 +118,15 @@ class Database:
                     label TEXT NOT NULL UNIQUE
                 );
 
+                CREATE TABLE IF NOT EXISTS managed_kiosks (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    host TEXT NOT NULL UNIQUE,
+                    port INTEGER NOT NULL DEFAULT 7085,
+                    token TEXT NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                );
+
                 CREATE TABLE IF NOT EXISTS kiosk_heartbeats (
                     client_ip TEXT PRIMARY KEY,
                     kiosk_name TEXT NOT NULL DEFAULT '',
@@ -407,10 +416,116 @@ class Database:
             )
 
         self._migrate_legacy_json()
+        self._migrate_legacy_kiosks_json()
         self._sync_faculty_catalog_from_records()
         self._sync_external_user_catalogs_from_records()
         from sync_engine import install_sync_schema
         install_sync_schema(self)
+
+    def _migrate_legacy_kiosks_json(self) -> None:
+        """Imports the old AppData kiosks.json exactly once, preserving the source file."""
+        if self._sync_forwarding_enabled:
+            # Reuse the existing legacy-file discovery/migration without changing
+            # its atomic-copy behavior or removing the user's original file.
+            try:
+                from utils import _migrate_legacy_kiosk_file
+                _migrate_legacy_kiosk_file()
+            except Exception:
+                logger.exception("No se pudo localizar la configuración heredada de kioscos.")
+
+        from const import DATA_FILE
+
+        with self.connection() as connection:
+            migration_key = "legacy_kiosks_json_to_sqlite_v1"
+            if connection.execute(
+                "SELECT 1 FROM schema_migrations WHERE migration_key = ?",
+                (migration_key,),
+            ).fetchone():
+                return
+
+            legacy_file = DATA_FILE if self._sync_forwarding_enabled else self.legacy_dir / "kiosks.json"
+            if legacy_file.is_file():
+                try:
+                    payload = json.loads(legacy_file.read_text(encoding="utf-8"))
+                    if not isinstance(payload, list):
+                        raise ValueError("El archivo debe contener una lista JSON.")
+                    import uuid
+                    for index, item in enumerate(payload):
+                        if not isinstance(item, dict):
+                            continue
+                        name = str(item.get("name") or "").strip()
+                        host = str(item.get("host") or "").strip()
+                        if not name or not host:
+                            continue
+                        kiosk_id = str(item.get("id") or uuid.uuid4())
+                        port = int(item.get("port", 7085))
+                        token = str(item.get("token") or "")
+                        connection.execute(
+                            """INSERT OR IGNORE INTO managed_kiosks
+                               (id, name, host, port, token, sort_order)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            (kiosk_id, name, host, port, token, index),
+                        )
+                except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                    logger.exception("No se pudo migrar la configuración heredada de kioscos: %s", legacy_file)
+                    return
+
+            connection.execute(
+                "INSERT INTO schema_migrations (migration_key) VALUES (?)",
+                (migration_key,),
+            )
+
+    def list_managed_kiosks(self) -> list[dict]:
+        """Devuelve los kioscos administrados en su orden de presentación."""
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT id, name, host, port, token
+                   FROM managed_kiosks ORDER BY sort_order, name COLLATE NOCASE"""
+            ).fetchall()
+            return self._as_dicts(rows)
+
+    def replace_managed_kiosks(self, kiosks: list[dict]) -> int:
+        """Reemplaza la lista completa en una sola transacción y conserva IDs estables."""
+        import uuid
+        normalized = []
+        seen_hosts = set()
+        seen_names = set()
+        for index, item in enumerate(kiosks):
+            if not isinstance(item, dict):
+                raise ValueError("Cada equipo debe ser un objeto válido.")
+            name = str(item.get("name") or "").strip()
+            host = str(item.get("host") or "").strip()
+            if not name or not host:
+                raise ValueError("El nombre y la dirección de cada equipo son obligatorios.")
+            if host.casefold() in seen_hosts or name.casefold() in seen_names:
+                raise ValueError("Los nombres y direcciones de los equipos no deben repetirse.")
+            seen_hosts.add(host.casefold())
+            seen_names.add(name.casefold())
+            try:
+                port = int(item.get("port", 7085))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("El puerto de un equipo no es válido.") from exc
+            if not 1 <= port <= 65535:
+                raise ValueError("El puerto de un equipo debe estar entre 1 y 65535.")
+            normalized.append((
+                str(item.get("id") or uuid.uuid4()),
+                name,
+                host,
+                port,
+                str(item.get("token") or ""),
+                index,
+            ))
+
+        with self.connection() as connection:
+            connection.execute("DELETE FROM managed_kiosks")
+            if normalized:
+                connection.executemany(
+                    """INSERT INTO managed_kiosks
+                       (id, name, host, port, token, sort_order)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    normalized,
+                )
+        return len(normalized)
 
     def _sync_faculty_catalog_from_records(self) -> None:
         """Importa una sola vez las facultades de datos previos a este catálogo."""
