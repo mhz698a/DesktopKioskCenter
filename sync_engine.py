@@ -67,6 +67,7 @@ def _default_config() -> dict[str, Any]:
         "primary_url": "",
         "primary_node_id": "",
         "peer_node_id": "",
+        "peer_url": "",
         "shared_secret": "",
         "pairing_code": "",
         "epoch": 1,
@@ -132,7 +133,7 @@ def configure_primary(path: Path | str | None = None) -> dict[str, str]:
     return {"node_id": config["node_id"], "cluster_id": cluster_id, "pairing_code": pairing_code}
 
 
-def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str) -> tuple[bool, str]:
+def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str, peer_url: str = "") -> tuple[bool, str]:
     if config.get("role") != "primary" or not config.get("pairing_code"):
         return False, "El nodo principal no está abierto para emparejamiento."
     if not hmac.compare_digest(str(config.get("pairing_code")), str(pairing_code)):
@@ -140,13 +141,17 @@ def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str) -> t
     existing_peer = str(config.get("peer_node_id") or "")
     if existing_peer and existing_peer != node_id:
         return False, "Este grupo ya tiene una réplica emparejada."
+    advertised_url = str(peer_url or "").strip().rstrip("/")
+    if advertised_url and not advertised_url.startswith(("http://", "https://")):
+        return False, "La dirección anunciada por la réplica no es válida."
     config["peer_node_id"] = node_id
+    config["peer_url"] = advertised_url
     config["pairing_code"] = ""
     save_sync_config(config)
     return True, ""
 
 
-def join_primary(primary_url: str, pairing_code: str, path: Path | str | None = None) -> dict[str, Any]:
+def join_primary(primary_url: str, pairing_code: str, path: Path | str | None = None, advertised_url: str = "") -> dict[str, Any]:
     """Pairs a fresh replica with the primary using the one-time pairing code."""
     config = load_sync_config(path)
     if config.get("role") == "primary":
@@ -154,7 +159,7 @@ def join_primary(primary_url: str, pairing_code: str, path: Path | str | None = 
     url = str(primary_url or "").strip().rstrip("/")
     if not url.startswith(("http://", "https://")):
         raise ValueError("La dirección del principal debe comenzar con http:// o https://.")
-    body = {"node_id": config["node_id"], "pairing_code": str(pairing_code or "")}
+    body = {"node_id": config["node_id"], "pairing_code": str(pairing_code or ""), "peer_url": str(advertised_url or "")}
     try:
         response = requests.post(f"{url}/api/v1/sync/pair", json=body, timeout=(3, 8))
     except requests.RequestException as exc:
