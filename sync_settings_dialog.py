@@ -142,6 +142,7 @@ class SyncSettingsDialog(QDialog):
             and bool(last_sync_at)
             and not status.get("peer_online")
             and int(status.get("outbox_events", 0)) == 0
+            and int(status.get("sync_conflicts", 0)) == 0
         )
         self.rejoin_primary_button.setEnabled(
             is_primary and bool(config.get("peer_node_id")) and bool(config.get("shared_secret"))
