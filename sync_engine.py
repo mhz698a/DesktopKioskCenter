@@ -108,7 +108,7 @@ def save_sync_config(config: dict[str, Any], path: Path | str | None = None) -> 
     temporary.replace(config_path)
 
 
-def configure_primary(path: Path | str | None = None) -> dict[str, str]:
+def configure_primary(path: Path | str | None = None) -> dict[str, Any]:
     """Activates this installation as primary and returns a one-time pairing code."""
     config = load_sync_config(path)
     if config.get("role") == "replica":
