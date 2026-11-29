@@ -69,12 +69,13 @@ class ActionWorker(QRunnable):
 class ReceiveIPWorker(QRunnable):
     """Envía la IP del servidor a un equipo Kiosk en segundo plano."""
 
-    def __init__(self, kiosk, base_url, headers, server_ip):
+    def __init__(self, kiosk, base_url, headers, primary_server_ip, secondary_server_ip=""):
         super().__init__()
         self.kiosk = kiosk
         self.base_url = base_url
         self.headers = headers
-        self.server_ip = server_ip
+        self.primary_server_ip = str(primary_server_ip)
+        self.secondary_server_ip = str(secondary_server_ip or "")
         self.signals = ActionWorkerSignals()
 
     def _emit_error(self, title, message):
@@ -96,7 +97,10 @@ class ReceiveIPWorker(QRunnable):
                 headers=self.headers,
                 json={
                     "action": "receive",
-                    "data": {"server_control_ip": self.server_ip},
+                    "data": {
+                        "primary_center_ip": self.primary_server_ip,
+                        "secondary_center_ip": self.secondary_server_ip,
+                    },
                 },
                 timeout=(2, 2),
             )
@@ -121,7 +125,9 @@ class ReceiveIPWorker(QRunnable):
 
             self._emit_success(
                 "IP enviada",
-                f"Se envió la IP del servidor ({self.server_ip}) al equipo «{self.kiosk.name}».",
+                f"Se enviaron las direcciones de los centros al equipo «{self.kiosk.name}»: "
+                f"principal {self.primary_server_ip}, secundaria "
+                f"{self.secondary_server_ip or 'no configurada'}.",
             )
         except requests.RequestException as exc:
             self._emit_error(
@@ -139,11 +145,12 @@ class ReceiveIPWorker(QRunnable):
 class BulkReceiveIPWorker(QRunnable):
     """Envía la IP del servidor a todos los equipos con concurrencia limitada."""
 
-    def __init__(self, kiosks, headers, server_ip, max_workers=8):
+    def __init__(self, kiosks, headers, primary_server_ip, secondary_server_ip="", max_workers=8):
         super().__init__()
         self.kiosks = list(kiosks)
         self.headers = dict(headers)
-        self.server_ip = str(server_ip)
+        self.primary_server_ip = str(primary_server_ip)
+        self.secondary_server_ip = str(secondary_server_ip or "")
         self.max_workers = max(1, int(max_workers))
         self.signals = ActionWorkerSignals()
 
@@ -152,7 +159,13 @@ class BulkReceiveIPWorker(QRunnable):
             response = requests.post(
                 f"http://{kiosk.host}:{kiosk.port}/api/kiosk/receive",
                 headers=self.headers,
-                json={"action": "receive", "data": {"server_control_ip": self.server_ip}},
+                json={
+                    "action": "receive",
+                    "data": {
+                        "primary_center_ip": self.primary_server_ip,
+                        "secondary_center_ip": self.secondary_server_ip,
+                    },
+                },
                 timeout=(2, 2),
             )
             if 200 <= response.status_code < 300:
@@ -183,7 +196,7 @@ class BulkReceiveIPWorker(QRunnable):
                         errors.append(str(exc))
 
             summary = (
-                f"Envío de IP terminado: {successes} equipo(s) aceptaron la solicitud "
+                f"Envío de direcciones terminado: {successes} equipo(s) aceptaron la solicitud "
                 f"y {len(errors)} fallaron, de {len(self.kiosks)} equipo(s)."
             )
             if errors:
