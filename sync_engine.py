@@ -396,6 +396,7 @@ class SyncEngine:
             "last_applied_sequence": last_sequence,
             "last_ack_sequence": acknowledged,
             "last_sync_at": last_sync_at,
+            "peer_last_seen_at": peer_last_seen if role == "primary" else last_sync_at,
             "peer_online": peer_online,
             "outbox_events": pending,
             "bootstrap_complete": self._bootstrap_complete(),
