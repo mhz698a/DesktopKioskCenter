@@ -5,7 +5,8 @@ en APP_DATA_DIR para que no dependan del directorio de instalación.
 """
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import uuid
 from pathlib import Path
 
 
@@ -60,3 +61,4 @@ class Kiosk:
     token: str = DEFAULT_TOKEN
     state: str = "offline"
     locked_seconds: int | None = None
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
