@@ -24,6 +24,57 @@ class DatabaseTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_legacy_kiosk_json_is_migrated_once_to_sqlite(self):
+        legacy_path = self.legacy_dir / "kiosks.json"
+        legacy_path.write_text(json.dumps([
+            {
+                "name": "Kiosco 01",
+                "host": "192.168.1.21",
+                "port": 7085,
+                "token": "legacy-token",
+            }
+        ]), encoding="utf-8")
+
+        migrated_db = Database(
+            db_path=self.root / "migration" / "desktopkioskcenter.sqlite3",
+            legacy_dir=self.legacy_dir,
+        )
+        migrated_db.initialize()
+        kiosks = migrated_db.list_managed_kiosks()
+        self.assertEqual(len(kiosks), 1)
+        self.assertEqual(kiosks[0]["name"], "Kiosco 01")
+        self.assertEqual(kiosks[0]["host"], "192.168.1.21")
+        self.assertTrue(kiosks[0]["id"])
+        self.assertTrue(legacy_path.exists())
+
+        migrated_db.replace_managed_kiosks([])
+        migrated_db.initialize()
+        self.assertEqual(migrated_db.list_managed_kiosks(), [])
+
+    def test_managed_kiosks_can_be_replaced_and_preserve_stable_ids(self):
+        rows = [{
+            "id": "kiosk-01",
+            "name": "Kiosco 01",
+            "host": "192.168.1.21",
+            "port": 7085,
+            "token": "token",
+        }]
+        self.assertEqual(self.db.replace_managed_kiosks(rows), 1)
+        self.assertEqual(self.db.list_managed_kiosks()[0]["id"], "kiosk-01")
+        self.db.replace_managed_kiosks([{
+            **rows[0],
+            "name": "Kiosco principal",
+            "host": "192.168.1.22",
+        }])
+        saved = self.db.list_managed_kiosks()
+        self.assertEqual(saved[0]["id"], "kiosk-01")
+        self.assertEqual(saved[0]["name"], "Kiosco principal")
+        with self.assertRaises(ValueError):
+            self.db.replace_managed_kiosks([
+                {**rows[0], "id": "kiosk-01"},
+                {**rows[0], "id": "kiosk-02"},
+            ])
+
     def test_kiosk_status_catalog_is_seeded_and_maintainable(self):
         labels = {
             item["status_code"]: item["label"]
