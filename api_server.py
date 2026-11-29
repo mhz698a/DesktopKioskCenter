@@ -61,7 +61,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         supplied_epoch = request.headers.get("X-Center-Epoch")
         if supplied_epoch is None:
             return None  # Compatibility with older DesktopKiosk installations.
-        if not re.fullmatch(r"\\d{1,10}", supplied_epoch.strip()):
+        if not re.fullmatch(r"\d{1,10}", supplied_epoch.strip()):
             return jsonify({"error": "invalid_center_epoch"}), 400
         config = load_sync_config()
         current_epoch = max(1, int(config.get("epoch", 1)))
