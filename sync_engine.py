@@ -31,12 +31,13 @@ SYNC_TABLES = {
     "external_user_types": ("id", ("id", "name", "requires_university")),
     "universities": ("id", ("id", "name")),
     "kiosk_status_codes": ("status_code", ("status_code", "label")),
+    "managed_kiosks": ("id", ("id", "name", "host", "port", "token", "sort_order")),
     "received_logins": ("id", ("id", "received_at", "kiosk_name", "client_ip", "identifier", "user_type", "action", "result", "message")),
     "access_logs": ("id", ("id", "accessed_at", "kiosk_name", "nombres", "apellidos", "expediente", "facultad", "universidad_externa", "tipo_usuario")),
 }
 
 REMOTE_WRITE_METHODS = frozenset({
-    "update_kiosk_status_label",
+    "update_kiosk_status_label", "replace_managed_kiosks",
     "record_kiosk_heartbeat",
     "delete_kiosk_heartbeats",
     "add_faculty", "rename_faculty", "delete_faculty",
@@ -409,7 +410,7 @@ class SyncEngine:
 
     def _local_data_exists(self) -> bool:
         """Detects local records and custom catalogs before a destructive bootstrap."""
-        tables = ("internal_students", "internal_staff", "external_users", "received_logins", "access_logs")
+        tables = ("internal_students", "internal_staff", "external_users", "received_logins", "access_logs", "managed_kiosks")
         with self.database.connection() as connection:
             for table in tables:
                 if connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
