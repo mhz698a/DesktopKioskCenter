@@ -1,4 +1,5 @@
 import ipaddress
+from dataclasses import asdict
 
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import (
@@ -13,7 +14,6 @@ from tabs.equipment.bulk_dlg_add import KioskDialog
 from const import DEFAULT_TOKEN, Kiosk
 from database import Database
 from tabs.equipment.bulk_dialog import BulkEquipmentDialog
-from utils import load_kiosks, save_kiosks
 from css.cQDialogs import cQDlg, cQMsgBox
 from urllib.parse import urlparse
 from sync_engine import load_sync_config
@@ -25,7 +25,7 @@ class EquipmentBackend(QObject):
         self.threadpool = threadpool
         self.database = database or Database()
         self.database.initialize()
-        self.kiosks = load_kiosks()
+        self.kiosks = [Kiosk(**item) for item in self.database.list_managed_kiosks()]
         self.selected_index = None
         self._closing = False
         self._workers = set()
@@ -37,7 +37,7 @@ class EquipmentBackend(QObject):
                 token_changed = True
         if token_changed:
             try:
-                save_kiosks(self.kiosks)
+                self._save_kiosks()
             except OSError:
                 pass
 
@@ -73,6 +73,12 @@ class EquipmentBackend(QObject):
 
         self.refresh_table()
         self.poll_status()
+
+    def _save_kiosks(self):
+        """Persists and replicates the complete managed-kiosk configuration."""
+        return self.database.replace_managed_kiosks(
+            [asdict(kiosk) for kiosk in self.kiosks]
+        )
 
     @staticmethod
     def _state_label(state):
@@ -131,8 +137,8 @@ class EquipmentBackend(QObject):
 
         self.kiosks.append(dialog.get_kiosk())
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks.pop()
             cQMsgBox.critical(
                 self.view, "Error al guardar", f"No se pudo guardar el equipo.\n\n{exc}"
@@ -219,8 +225,8 @@ class EquipmentBackend(QObject):
         old_length = len(self.kiosks)
         self.kiosks.extend(new_kiosks)
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             del self.kiosks[old_length:]
             cQMsgBox.critical(
                 self.view,
@@ -254,10 +260,11 @@ class EquipmentBackend(QObject):
             state=original.state,
             locked_seconds=original.locked_seconds,
         )
+        updated.id = original.id
         self.kiosks[index] = updated
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks[index] = original
             cQMsgBox.critical(
                 self.view,
@@ -284,8 +291,8 @@ class EquipmentBackend(QObject):
 
         removed = self.kiosks.pop(index)
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks.insert(index, removed)
             cQMsgBox.critical(
                 self.view,
@@ -320,14 +327,14 @@ class EquipmentBackend(QObject):
 
         self.kiosks = []
         try:
-            save_kiosks(self.kiosks)
+            self._save_kiosks()
             self.database.delete_kiosk_heartbeats(
                 [kiosk.host for kiosk in previous_kiosks]
             )
         except Exception as exc:
             self.kiosks = previous_kiosks
             try:
-                save_kiosks(self.kiosks)
+                self._save_kiosks()
             except OSError:
                 pass
             cQMsgBox.critical(
