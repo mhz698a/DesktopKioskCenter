@@ -47,6 +47,8 @@ class SyncSettingsDialog(QDialog):
         self.connection_label = QLabel()
         self.pending_label = QLabel()
         self.last_sync_label = QLabel()
+        self.error_label = QLabel()
+        self.error_label.setWordWrap(True)
         form = QFormLayout()
         form.addRow("Rol:", self.role_label)
         form.addRow("Identidad local:", self.node_label)
@@ -55,6 +57,7 @@ class SyncSettingsDialog(QDialog):
         form.addRow("Conexión:", self.connection_label)
         form.addRow("Eventos pendientes:", self.pending_label)
         form.addRow("Último contacto:", self.last_sync_label)
+        form.addRow("Diagnóstico:", self.error_label)
         layout.addLayout(form)
 
         self.create_primary_button = QPushButton("Crear grupo principal")
@@ -101,6 +104,7 @@ class SyncSettingsDialog(QDialog):
             connection = "Esperando sincronización inicial"
         self.connection_label.setText(connection)
         self.pending_label.setText(str(status.get("outbox_events", 0)))
+        self.error_label.setText(status.get("last_error") or "Sin incidencias")
         last_contact = status.get("peer_last_seen_at") or status.get("last_sync_at") or 0
         self.last_sync_label.setText(
             time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(last_contact))
