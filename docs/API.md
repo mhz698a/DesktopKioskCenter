@@ -57,7 +57,7 @@ Test-NetConnection 192.168.1.10 -Port 7085
 ~~~json
 {
   "node_id": "UUID-DE-LA-REPLICA",
-  "pairing_code": "CODIGO-DE-UN-SOLO-USO",
+  "pairing_code": "123456",
   "peer_url": "http://192.168.1.11:7085"
 }
 ~~~
