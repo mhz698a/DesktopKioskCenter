@@ -102,7 +102,11 @@ La computadora anterior debe permanecer apagada o físicamente aislada de la red
 
 Al terminar, el antiguo principal vuelve a reenviar sus escrituras al principal temporal y recibe sus cambios. Se puede distribuir de nuevo la configuración de centros a los kioscos si cambió alguna dirección.
 
-No se ejecuta failover automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige mantener aislado el principal anterior hasta su reintegración para evitar dos autoridades de escritura simultáneas.
+**Regresar la autoridad a la PC original (opcional)**
+
+Si se desea que la PC 1 vuelva a ser principal, primero debe estar ya reintegrada como réplica y completamente sincronizada. Apaga o aísla la PC 2; después promueve manualmente la PC 1 desde su diálogo de sincronización. La PC 1 incrementará otra vez `epoch` y podrá distribuir su dirección como principal. Finalmente, en la PC 2 se ejecuta **Reintegrar como réplica** apuntando a la PC 1. La PC 2 verificará la nueva generación, guardará otro respaldo SQLite y descargará el snapshot actual. Así el sistema vuelve a la topología original sin hacer un cambio de autoridad mientras ambos centros están disponibles.
+
+No se ejecuta failover ni retorno automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige mantener aislado el principal anterior hasta su reintegración para evitar dos autoridades de escritura simultáneas.
 
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
