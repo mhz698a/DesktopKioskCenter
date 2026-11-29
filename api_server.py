@@ -27,6 +27,7 @@ DUPLICATE_STUDENT_MESSAGE = "El correo electrónico o expediente ya se encuentra
 STUDENT_REGISTERED_MESSAGE = "Registro de alumno completado con éxito."
 EXTERNAL_REGISTERED_MESSAGE = "Registro de usuario completado con éxito."
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def create_api_app(database: Database, sync_engine: SyncEngine | None = None) -> Flask:
@@ -52,6 +53,10 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
     def kiosk_name():
         return (request.headers.get("X-Kiosk-Name") or "Cliente API").strip()[:200]
 
+    def current_request_id():
+        value = str(request.headers.get("X-Request-ID") or "").strip()
+        return value if REQUEST_ID_RE.fullmatch(value) else ""
+
     def safe_request_log(identifier, user_type, action, result, message):
         # Marca el evento para que after_request no lo registre por duplicado.
         g.received_log_recorded = True
@@ -65,6 +70,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 action=str(action or "")[:100],
                 result=str(result or "")[:100],
                 message=str(message or "")[:500],
+                request_id=current_request_id(),
             )
             return True
         except Exception:
@@ -81,6 +87,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 facultad=str(record.get("facultad", "") or ""),
                 universidad_externa=str(record.get("universidad", "") or ""),
                 tipo_usuario=str(record.get("tipo_usuario", "") or ""),
+                request_id=current_request_id(),
             )
             return True
         except Exception:
