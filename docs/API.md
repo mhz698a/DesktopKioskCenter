@@ -43,7 +43,7 @@ El servidor REST escucha por defecto en `0.0.0.0:7085`, de modo que debe aceptar
 En PowerShell **como administrador, en la computadora principal**, crea la regla de entrada:
 
 ~~~powershell
-New-NetFirewallRule -DisplayName "DesktopKioskCenter TCP 7085" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -Profile Private
+New-NetFirewallRule -DisplayName "DesktopKioskCenter TCP 7085" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -RemoteAddress LocalSubnet -Profile Any
 ~~~
 
 En la computadora réplica comprueba la ruta:
