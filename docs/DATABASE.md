@@ -8,8 +8,9 @@ En Windows, los datos persistentes se guardan en:
 
 En esa carpeta se encuentran:
 
-- `kiosks.json`: configuración de los equipos administrados.
-- `desktopkioskcenter.sqlite3`: base de datos SQLite de alumnos, usuarios, logs de peticiones y logs de accesos.
+- `desktopkioskcenter.sqlite3`: base de datos SQLite de usuarios, catálogos, equipos administrados, heartbeats y registros.
+- `sync_config.json`: identidad del nodo, rol, grupo y parámetros de emparejamiento. El secreto de sincronización se conserva en el perfil de Windows de la instalación.
+- `kiosks.json`: archivo heredado; se conserva como respaldo después de importarlo a SQLite y ya no es la fuente activa de la lista de equipos.
 
 El código de la aplicación y sus estilos siguen en el directorio de instalación. En otros sistemas, la aplicación respeta `XDG_DATA_HOME` o utiliza `~/.local/share/DesktopKioskCenter`.
 
@@ -17,11 +18,11 @@ El código de la aplicación y sus estilos siguen en el directorio de instalaci�
 
 En el primer inicio de la nueva versión:
 
-1. Si el archivo de AppData `kiosks.json` no existe, se intenta copiar el que estaba junto al programa.
-2. SQLite busca `internal_students.json` y `external_users.json` en el directorio de la versión anterior.
-3. Si los encuentra, importa sus filas a las tablas correspondientes.
-4. La tabla `schema_migrations` guarda el marcador `legacy_user_json_to_sqlite_v1`, para que la importación no se repita en cada arranque.
-5. Los archivos JSON antiguos no se eliminan: quedan como respaldo. Las nuevas altas ya se escriben en SQLite.
+1. Si el archivo AppData `kiosks.json` no existe, se intenta copiar el que estaba junto al programa o dentro del paquete.
+2. SQLite importa los equipos a `managed_kiosks`, asignando un identificador estable a cada entrada.
+3. SQLite busca `internal_students.json` y `external_users.json` en el directorio de la versión anterior e importa sus filas.
+4. `schema_migrations` guarda los marcadores `legacy_kiosks_json_to_sqlite_v1` y `legacy_user_json_to_sqlite_v1`, para impedir importaciones repetidas.
+5. Los archivos JSON originales se conservan; la lista activa de equipos se consulta y modifica desde SQLite.
 
 Si una fila de alumno tiene un expediente que ya existe, la restricción UNIQUE impide duplicarla. Las filas no válidas se omiten y se registran en el log de Python.
 
@@ -64,6 +65,22 @@ La tabla puede estar vacía hasta que un backend de autenticación invoque `Data
 Guarda un evento de acceso con fecha y hora, equipo, nombres, apellidos, expediente, facultad, universidad externa y tipo de usuario. La pestaña **Logs de accesos** muestra esas nueve columnas y su opción **Contar totales** consulta el total, los subtotales por tipo de usuario y los subtotales por equipo. El método `Database.record_access_log(...)` permite que el servicio de autenticación inserte un acceso procesado. La tabla permanece vacía hasta que esa integración invoque el método.
 
 Las pestañas **Alumnos Internos Registrados** y **Usuarios Externos Registrados** disponen de un panel lateral para editar el registro seleccionado. Los cambios se guardan mediante los métodos `update_...`; las acciones de eliminación usan `delete_...` y solicitan confirmación. **Revertir Cambios** restaura los valores de la selección actual.
+
+### `managed_kiosks` — Configuración replicable de equipos
+
+Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de presentación de cada DesktopKiosk. La interfaz ya no utiliza `kiosks.json` como fuente activa. Las altas, modificaciones y eliminaciones se escriben en SQLite y quedan dentro del diario de sincronización; la réplica recibe los mismos equipos.
+
+La tabla conserva los datos de configuración. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
+
+### Sincronización entre dos centros
+
+El archivo `sync_config.json` identifica cada instalación y determina si opera como principal, réplica o independiente. El principal es la única autoridad de escritura. La réplica reenvía los cambios al principal y descarga los eventos confirmados a su SQLite local.
+
+El motor utiliza `sync_outbox`, `sync_inbox`, `sync_peer_state`, `sync_nonces` y `sync_conflicts`. Los triggers generan los eventos de datos dentro de la misma transacción que modifica las tablas compartidas. El receptor aplica los eventos por secuencia e identifica duplicados por `event_id`.
+
+El emparejamiento utiliza un código de un solo uso y autenticación HMAC con marca temporal y nonce. El bootstrap inicial se rechaza cuando la base de la réplica ya contiene usuarios, historial, kioscos o catálogos personalizados; esos datos deben consolidarse antes del emparejamiento. No se copia ni se comparte directamente el archivo SQLite por red.
+
+La promoción de una réplica tras la pérdida permanente del principal es un procedimiento administrativo separado. El cliente DesktopKiosk puede intentar las dos direcciones configuradas, pero no promueve automáticamente una réplica ni permite dos autoridades de escritura.
 
 ### `kiosk_status_codes` — Catálogo de estados
 
