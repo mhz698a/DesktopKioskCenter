@@ -42,6 +42,7 @@ def _get_roaming_data_root() -> Path:
 APP_DATA_DIR = _get_roaming_data_root() / "DesktopKioskCenter"
 DATA_FILE = APP_DATA_DIR / "kiosks.json"
 DATABASE_FILE = APP_DATA_DIR / "desktopkioskcenter.sqlite3"
+SYNC_CONFIG_FILE = APP_DATA_DIR / "sync_config.json"
 DEFAULT_TOKEN = "UAQinformatizacion7085"
 
 
