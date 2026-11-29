@@ -288,6 +288,7 @@ def install_sync_schema(database) -> None:
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sequence', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('bootstrap_complete', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sync_at', '0');
+            INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_error', '');
             """
         )
         for table, (primary_key, columns) in SYNC_TABLES.items():
@@ -361,6 +362,9 @@ class SyncEngine:
             sync_at_row = connection.execute(
                 "SELECT value FROM sync_meta WHERE key='last_sync_at'"
             ).fetchone()
+            error_row = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='last_error'"
+            ).fetchone()
             peer_row = None
             if role == "primary" and peer_node_id:
                 peer_row = connection.execute(
@@ -398,6 +402,7 @@ class SyncEngine:
             "last_sync_at": last_sync_at,
             "peer_last_seen_at": peer_last_seen if role == "primary" else last_sync_at,
             "peer_online": peer_online,
+            "last_error": str(error_row["value"]) if error_row else "",
             "outbox_events": pending,
             "bootstrap_complete": self._bootstrap_complete(),
             "paired": bool(config.get("cluster_id") and config.get("shared_secret")),
@@ -726,12 +731,24 @@ class SyncReplicator:
         self.interval = max(0.5, float(interval or engine.config.get("poll_interval_seconds", 1.5)))
         self.last_error = ""
 
+    def _store_last_error(self, message: str) -> None:
+        try:
+            with self.engine.database.connection() as connection:
+                connection.execute(
+                    "UPDATE sync_meta SET value=? WHERE key='last_error'",
+                    (str(message or "")[:1000],),
+                )
+        except Exception:
+            logger.exception("No se pudo guardar el diagnóstico de sincronización.")
+
     def run(self):
         while not self.stop_event.is_set():
             try:
                 self.engine.pull_once()
                 self.last_error = ""
+                self._store_last_error("")
             except Exception as exc:
                 self.last_error = str(exc)
+                self._store_last_error(self.last_error)
                 logger.warning("Sincronización con el principal pendiente: %s", exc)
             self.stop_event.wait(self.interval)
