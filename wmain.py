@@ -4,7 +4,7 @@ import platform
 
 import pywinstyles
 from PyQt6.QtCore import QDate, QTime, QTimer, QThreadPool, Qt
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from css.apply_qss import apply_css_sheet
 from database import Database
@@ -18,6 +18,7 @@ from tabs.internal_staff.backend import InternalStaffBackend
 from tabs.internal_staff.build import InternalStaffTab
 from faculty_catalog_dialog import FacultyCatalogDialog
 from external_user_catalog_dialog import ExternalUserCatalogDialog
+from sync_settings_dialog import SyncSettingsDialog
 from tabs.received_logins.backend import ReceivedLoginsBackend
 from tabs.received_logins.build import ReceivedLoginsTab
 from tabs.access_logs.backend import AccessLogsBackend
@@ -74,7 +75,14 @@ class MainWindow(QMainWindow):
         right_header.addWidget(self.clock_label)
         right_header.addWidget(self.date_label)
         right_header.addWidget(self.server_ip_label)
+        self.sync_settings_button = QPushButton("Sincronización", header)
+        self.sync_settings_button.setToolTip(
+            "Configura el nodo principal o conecta esta instalación como réplica."
+        )
+        self.sync_settings_button.clicked.connect(self.open_sync_settings)
+
         header_layout.addWidget(self.application_title, 1)
+        header_layout.addWidget(self.sync_settings_button)
         header_layout.addLayout(right_header)
 
         self.tabs = QTabWidget(root)
@@ -241,6 +249,10 @@ class MainWindow(QMainWindow):
             if ipaddress.ip_address(address).is_private
         )
         return (private_candidates or sorted(candidates))[0]
+
+    def open_sync_settings(self):
+        dialog = SyncSettingsDialog(self.database, self)
+        dialog.exec()
 
     def update_server_ip(self):
         self.server_ip_label.setText(
