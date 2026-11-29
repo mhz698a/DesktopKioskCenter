@@ -17,6 +17,10 @@ class SyncEngineTests(unittest.TestCase):
         self.primary.initialize()
         self.replica.initialize()
         self.primary_sync = SyncEngine(self.primary)
+        self.primary_sync.config.update({
+            "role": "primary",
+            "peer_node_id": "replica-node",
+        })
         self.replica_sync = SyncEngine(self.replica)
 
     def tearDown(self):
