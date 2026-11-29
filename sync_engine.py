@@ -441,6 +441,9 @@ class SyncEngine:
         with self.database.connection() as connection:
             connection.execute("UPDATE sync_meta SET value='1' WHERE key='apply_remote'")
             try:
+                # Heartbeats reference kiosk_status_codes, so clear them before
+                # replacing the replicated status catalog.
+                connection.execute("DELETE FROM kiosk_heartbeats")
                 for table, (primary_key, columns) in SYNC_TABLES.items():
                     rows = snapshot.get(table)
                     if not isinstance(rows, list):
