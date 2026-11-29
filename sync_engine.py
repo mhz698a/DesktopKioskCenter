@@ -16,7 +16,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import requests
 
 from const import APP_DATA_DIR, SYNC_CONFIG_FILE
 from user_catalogs import EXTERNAL_USER_TYPE_DEFAULTS, FACULTY_DEFAULTS, UNIVERSITY_DEFAULTS
@@ -153,6 +152,7 @@ def accept_pairing(config: dict[str, Any], node_id: str, pairing_code: str, peer
 
 
 def join_primary(primary_url: str, pairing_code: str, path: Path | str | None = None, advertised_url: str = "") -> dict[str, Any]:
+    import requests
     """Pairs a fresh replica with the primary using the one-time pairing code."""
     config = load_sync_config(path)
     if config.get("role") == "primary":
@@ -571,6 +571,7 @@ class SyncEngine:
         return applied
 
     def pull_once(self) -> int:
+        import requests
         config = load_sync_config()
         if config.get("role") != "replica":
             return 0
@@ -610,6 +611,7 @@ class SyncEngine:
 
 
 def forward_database_write(database, method_name: str, args: tuple, kwargs: dict):
+    import requests
     config = load_sync_config()
     if config.get("role") != "replica":
         raise RuntimeError("La operación remota solo es válida desde una réplica.")
