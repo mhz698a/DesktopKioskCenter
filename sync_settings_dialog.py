@@ -152,7 +152,6 @@ class SyncSettingsDialog(QDialog):
         )
         self.rejoin_primary_button.setEnabled(
             is_primary
-            and not bool(config.get("promotion"))
             and bool(config.get("peer_node_id"))
             and bool(config.get("shared_secret"))
         )
