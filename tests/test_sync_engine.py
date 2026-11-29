@@ -93,15 +93,16 @@ class SyncEngineTests(unittest.TestCase):
         pairing = configure_primary(config_path)
         config = load_sync_config(config_path)
 
+        wrong_code = "000000" if pairing["pairing_code"] != "000000" else "000001"
         for expected_attempt in range(1, 5):
             ok, message = accept_pairing(
-                config, "replica-test-node", "000000", path=config_path
+                config, "replica-test-node", wrong_code, path=config_path
             )
             self.assertFalse(ok)
             self.assertIn(f"{expected_attempt} de 5", message)
 
         ok, message = accept_pairing(
-            config, "replica-test-node", "000000", path=config_path
+            config, "replica-test-node", wrong_code, path=config_path
         )
         self.assertFalse(ok)
         self.assertIn("cinco intentos", message.lower())
