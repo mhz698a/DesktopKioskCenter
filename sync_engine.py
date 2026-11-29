@@ -19,6 +19,7 @@ from typing import Any
 import requests
 
 from const import APP_DATA_DIR, SYNC_CONFIG_FILE
+from user_catalogs import EXTERNAL_USER_TYPE_DEFAULTS, FACULTY_DEFAULTS, UNIVERSITY_DEFAULTS
 
 logger = logging.getLogger(__name__)
 
@@ -402,12 +403,32 @@ class SyncEngine:
             return {"ok": True, "bootstrap": False, "sequence": latest, "events": events, "heartbeats": heartbeats}
 
     def _local_data_exists(self) -> bool:
+        """Detects local records and custom catalogs before a destructive bootstrap."""
         tables = ("internal_students", "internal_staff", "external_users", "received_logins", "access_logs")
         with self.database.connection() as connection:
             for table in tables:
                 if connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
                     return True
+            local_faculties = {
+                str(row["name"]) for row in connection.execute("SELECT name FROM faculties")
+            }
+            local_types = {
+                (str(row["name"]), bool(row["requires_university"]))
+                for row in connection.execute("SELECT name, requires_university FROM external_user_types")
+            }
+            local_universities = {
+                str(row["name"]) for row in connection.execute("SELECT name FROM universities")
+            }
+        if local_faculties != set(FACULTY_DEFAULTS):
+            return True
+        if local_types != {(name, bool(required)) for name, required in EXTERNAL_USER_TYPE_DEFAULTS}:
+            return True
+        if local_universities != set(UNIVERSITY_DEFAULTS):
+            return True
         return False
+
+    def can_bootstrap(self) -> bool:
+        return not self._local_data_exists()
 
     def apply_snapshot(self, payload: dict[str, Any]) -> None:
         snapshot = payload.get("snapshot")
@@ -432,6 +453,7 @@ class SyncEngine:
                             f"INSERT INTO {table} ({names}) VALUES ({placeholders})",
                             [tuple(row.get(column) for column in columns) for row in rows],
                         )
+                connection.execute("DELETE FROM sync_inbox")
                 connection.execute(
                     "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
                     (str(int(payload.get("sequence", 0))),),
@@ -597,7 +619,12 @@ def forward_database_write(database, method_name: str, args: tuple, kwargs: dict
         raise ValueError(result.get("message", "El nodo principal rechazó los datos."))
     if response.status_code != 200 or not result.get("ok"):
         raise SyncUnavailableError(result.get("message") or f"No se guardó el cambio (HTTP {response.status_code}).")
-    # The regular poller applies this event stream immediately afterwards.
+    # Apply the just-committed event batch immediately when possible; the
+    # periodic replicator remains responsible for recovery after transient errors.
+    try:
+        SyncEngine(database).pull_once()
+    except Exception:
+        logger.debug("El cambio se guardó en el principal; la réplica lo aplicará en el siguiente ciclo.", exc_info=True)
     return result.get("result")
 
 
