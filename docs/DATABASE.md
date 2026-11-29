@@ -78,6 +78,8 @@ El archivo `sync_config.json` identifica cada instalación y determina si opera 
 
 El motor utiliza `sync_outbox`, `sync_inbox`, `sync_peer_state`, `sync_nonces` y `sync_conflicts`. Los triggers generan los eventos de datos dentro de la misma transacción que modifica las tablas compartidas. El receptor aplica los eventos por secuencia e identifica duplicados por `event_id`.
 
+La autoridad está versionada mediante `epoch`. Una réplica totalmente sincronizada puede promoverse manualmente después de perder el contacto con el principal; incrementa la generación y comienza a aceptar escrituras en su base local. El principal anterior debe permanecer aislado de los kioscos hasta reintegrarse. La reintegración verifica grupo, identidad y generación del nuevo principal, crea un respaldo SQLite y reemplaza la base antigua con un snapshot completo antes de volver al rol de réplica.
+
 El emparejamiento utiliza un código de un solo uso y autenticación HMAC con marca temporal y nonce. El bootstrap inicial se rechaza cuando la base de la réplica ya contiene usuarios, historial o catálogos personalizados; esos datos deben consolidarse antes del emparejamiento. La configuración local de kioscos de la réplica se sustituye por la lista autorizada del nodo principal. No se copia ni se comparte directamente el archivo SQLite por red.
 
 La promoción de una réplica tras la pérdida permanente del principal es un procedimiento administrativo separado. El cliente DesktopKiosk puede intentar las dos direcciones configuradas, pero no promueve automáticamente una réplica ni permite dos autoridades de escritura.
