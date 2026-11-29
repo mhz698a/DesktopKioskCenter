@@ -22,6 +22,7 @@ from sync_engine import (
     check_primary_reachable,
     join_primary,
     load_sync_config,
+    rejoin_as_replica,
 )
 
 
@@ -35,9 +36,9 @@ class SyncSettingsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Configura esta instalación como nodo principal o conéctala como réplica. "
-            "Solo el nodo principal acepta modificaciones; la réplica reenvía los cambios "
-            "y mantiene una copia local actualizada."
+            "Configura esta instalación como nodo principal o réplica. La réplica mantiene "
+            "una copia local y reenvía los cambios al principal. También puedes promoverla "
+            "manualmente durante una caída y reintegrar después el centro recuperado."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -64,10 +65,16 @@ class SyncSettingsDialog(QDialog):
 
         self.create_primary_button = QPushButton("Crear grupo principal")
         self.join_replica_button = QPushButton("Conectar como réplica")
+        self.promote_replica_button = QPushButton("Promover a principal temporal")
+        self.rejoin_primary_button = QPushButton("Reintegrar como réplica")
         self.create_primary_button.clicked.connect(self.create_primary)
         self.join_replica_button.clicked.connect(self.join_replica)
+        self.promote_replica_button.clicked.connect(self.promote_replica)
+        self.rejoin_primary_button.clicked.connect(self.rejoin_primary)
         layout.addWidget(self.create_primary_button)
         layout.addWidget(self.join_replica_button)
+        layout.addWidget(self.promote_replica_button)
+        layout.addWidget(self.rejoin_primary_button)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.accept)
@@ -85,7 +92,11 @@ class SyncSettingsDialog(QDialog):
         status = self.engine.status()
         role_names = {
             "standalone": "Independiente (sin sincronización)",
-            "primary": "Principal — autoridad de escritura",
+            "primary": (
+                "Principal temporal — autoridad de escritura"
+                if config.get("promotion")
+                else "Principal — autoridad de escritura"
+            ),
             "replica": "Réplica — reenvía escrituras al principal",
         }
         self.role_label.setText(role_names.get(config.get("role"), "Desconocido"))
@@ -123,6 +134,17 @@ class SyncSettingsDialog(QDialog):
         self.join_replica_button.setEnabled(not is_primary and not is_replica)
         self.join_replica_button.setText(
             "Conectar como réplica" if not is_replica else "Esta instalación ya es réplica"
+        )
+        last_sync_at = float(status.get("last_sync_at") or 0)
+        self.promote_replica_button.setEnabled(
+            is_replica
+            and bool(status.get("bootstrap_complete"))
+            and bool(last_sync_at)
+            and not status.get("peer_online")
+            and int(status.get("outbox_events", 0)) == 0
+        )
+        self.rejoin_primary_button.setEnabled(
+            is_primary and bool(config.get("peer_node_id")) and bool(config.get("shared_secret"))
         )
 
     def create_primary(self):
@@ -267,6 +289,90 @@ class SyncSettingsDialog(QDialog):
         )
         self.refresh_status()
 
+
+    def promote_replica(self):
+        status = self.engine.status()
+        last_sync_at = float(status.get("last_sync_at") or 0)
+        last_sync_text = (
+            time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(last_sync_at))
+            if last_sync_at else "desconocido"
+        )
+        age_seconds = max(0, int(time.time() - last_sync_at)) if last_sync_at else 0
+        answer = QMessageBox.warning(
+            self,
+            "Promover réplica a principal temporal",
+            "La réplica asumirá la autoridad de escritura aunque el centro principal "
+            "anterior no esté disponible. Los cambios posteriores se guardarán en esta PC.\n\n"
+            f"Última sincronización confirmada: {last_sync_text} "
+            f"(hace {age_seconds} segundos).\n"
+            f"Última secuencia aplicada: {status.get('last_applied_sequence', 0)}.\n\n"
+            "Puede faltar información registrada después de esa sincronización. "
+            "No es posible recuperarla desde un principal apagado.\n\n"
+            "CRÍTICO: mantén el centro principal anterior apagado o físicamente aislado "
+            "de la LAN hasta reintegrarlo como réplica. No lo conectes a los kioscos "
+            "mientras conserve su antigua autoridad.\n\n"
+            "¿Confirmas la promoción manual?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = self.engine.promote_replica_to_primary()
+        except Exception as exc:
+            QMessageBox.critical(self, "No se pudo promover", str(exc))
+            self.refresh_status()
+            return
+        QMessageBox.information(
+            self,
+            "Promoción completada",
+            "Esta computadora es ahora el principal temporal y acepta registros y "
+            "modificaciones localmente.\n\n"
+            f"Generación de autoridad: {result['epoch']}.\n"
+            f"Último contacto con el principal anterior: {last_sync_text}.\n\n"
+            "En Equipos, utiliza «Enviar IP a todas las PCs» para distribuir esta "
+            "computadora como principal. La IP anterior se conservará como secundaria; "
+            "el cliente rechazará respuestas de una generación anterior.",
+        )
+        self.refresh_status()
+
+    def rejoin_primary(self):
+        answer = QMessageBox.warning(
+            self,
+            "Reintegrar el centro anterior",
+            "Antes de continuar, confirma que esta computadora antigua permanece "
+            "aislada de la red de kioscos. Solo debe comunicarse con el principal "
+            "temporal durante la reintegración. Su base local será reemplazada por "
+            "una copia del principal temporal; primero se creará un respaldo SQLite.\n\n"
+            "¿El equipo está aislado y deseas continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        primary_url, ok = self._get_text(
+            "Principal temporal",
+            "Introduce la dirección del centro que asumió la autoridad:",
+            "http://192.168.1.11:7085",
+        )
+        if not ok or not primary_url.strip():
+            return
+        try:
+            result = rejoin_as_replica(self.database, primary_url.strip())
+        except Exception as exc:
+            QMessageBox.critical(self, "No se pudo reintegrar", str(exc))
+            self.refresh_status()
+            return
+        QMessageBox.information(
+            self,
+            "Centro reintegrado",
+            "Esta computadora quedó configurada como réplica del principal temporal. "
+            "Su base local se sustituyó por el snapshot vigente y el respaldo anterior "
+            "se conservó en:\n\n"
+            f"{result['backup_path']}\n\n"
+            f"Generación de autoridad: {result['epoch']}.",
+        )
+        self.refresh_status()
 
     @staticmethod
     def _get_text(title, label, default):
