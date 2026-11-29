@@ -117,7 +117,13 @@ class SyncSettingsDialog(QDialog):
             connection = "Esperando sincronización inicial"
         self.connection_label.setText(connection)
         self.pending_label.setText(str(status.get("outbox_events", 0)))
-        self.error_label.setText(status.get("last_error") or "Sin incidencias")
+        diagnostic = status.get("last_error") or "Sin incidencias"
+        sync_conflicts = int(status.get("sync_conflicts", 0))
+        if sync_conflicts:
+            diagnostic = (
+                f"{diagnostic}\n{sync_conflicts} conflicto(s) de sincronización sin resolver."
+            )
+        self.error_label.setText(diagnostic)
         last_contact = status.get("peer_last_seen_at") or status.get("last_sync_at") or 0
         self.last_sync_label.setText(
             time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(last_contact))
@@ -145,7 +151,10 @@ class SyncSettingsDialog(QDialog):
             and int(status.get("sync_conflicts", 0)) == 0
         )
         self.rejoin_primary_button.setEnabled(
-            is_primary and bool(config.get("peer_node_id")) and bool(config.get("shared_secret"))
+            is_primary
+            and not bool(config.get("promotion"))
+            and bool(config.get("peer_node_id"))
+            and bool(config.get("shared_secret"))
         )
 
     def create_primary(self):
