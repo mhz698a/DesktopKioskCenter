@@ -9,8 +9,11 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QTimer,
     QVBoxLayout,
 )
+
+import time
 
 from sync_engine import (
     SyncEngine,
@@ -41,11 +44,17 @@ class SyncSettingsDialog(QDialog):
         self.node_label = QLabel()
         self.cluster_label = QLabel()
         self.peer_label = QLabel()
+        self.connection_label = QLabel()
+        self.pending_label = QLabel()
+        self.last_sync_label = QLabel()
         form = QFormLayout()
         form.addRow("Rol:", self.role_label)
         form.addRow("Identidad local:", self.node_label)
         form.addRow("Grupo:", self.cluster_label)
         form.addRow("Nodo remoto:", self.peer_label)
+        form.addRow("Conexión:", self.connection_label)
+        form.addRow("Eventos pendientes:", self.pending_label)
+        form.addRow("Último contacto:", self.last_sync_label)
         layout.addLayout(form)
 
         self.create_primary_button = QPushButton("Crear grupo principal")
@@ -60,9 +69,15 @@ class SyncSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
         self.refresh_status()
+        self.status_timer = QTimer(self)
+        self.status_timer.setInterval(1500)
+        self.status_timer.timeout.connect(self.refresh_status)
+        self.status_timer.start()
 
     def refresh_status(self):
         config = load_sync_config()
+        self.engine.config.update(config)
+        status = self.engine.status()
         role_names = {
             "standalone": "Independiente (sin sincronización)",
             "primary": "Principal — autoridad de escritura",
@@ -73,6 +88,21 @@ class SyncSettingsDialog(QDialog):
         self.cluster_label.setText(str(config.get("cluster_id") or "Sin configurar"))
         peer = config.get("peer_node_id") or config.get("primary_node_id") or "Sin emparejar"
         self.peer_label.setText(str(peer))
+        if config.get("role") == "standalone":
+            connection = "Sin configurar"
+        elif status.get("peer_online"):
+            connection = "Conectado"
+        elif status.get("bootstrap_complete"):
+            connection = "Desconectado"
+        else:
+            connection = "Esperando sincronización inicial"
+        self.connection_label.setText(connection)
+        self.pending_label.setText(str(status.get("outbox_events", 0)))
+        last_contact = status.get("peer_last_seen_at") or status.get("last_sync_at") or 0
+        self.last_sync_label.setText(
+            time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(last_contact))
+            if last_contact else "Sin contacto"
+        )
         is_primary = config.get("role") == "primary"
         is_replica = config.get("role") == "replica"
         paired_primary = is_primary and bool(config.get("peer_node_id"))
