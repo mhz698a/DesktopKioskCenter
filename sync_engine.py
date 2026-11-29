@@ -410,7 +410,7 @@ class SyncEngine:
 
     def _local_data_exists(self) -> bool:
         """Detects local records and custom catalogs before a destructive bootstrap."""
-        tables = ("internal_students", "internal_staff", "external_users", "received_logins", "access_logs", "managed_kiosks")
+        tables = ("internal_students", "internal_staff", "external_users", "received_logins", "access_logs")
         with self.database.connection() as connection:
             for table in tables:
                 if connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
