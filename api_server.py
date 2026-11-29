@@ -51,6 +51,30 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             return None, response(False, "El campo «data» debe ser un objeto JSON.", 400)
         return data, None
 
+    @app.before_request
+    def enforce_center_authority_epoch():
+        # The kiosk remembers the newest authority generation it has received.
+        # Reject an older, restarted primary before any login, registration or
+        # heartbeat can write to its divergent database.
+        if not request.path.startswith("/api/v1/") or request.path.startswith("/api/v1/sync/"):
+            return None
+        supplied_epoch = request.headers.get("X-Center-Epoch")
+        if supplied_epoch is None:
+            return None  # Compatibility with older DesktopKiosk installations.
+        if not re.fullmatch(r"\\d{1,10}", supplied_epoch.strip()):
+            return jsonify({"error": "invalid_center_epoch"}), 400
+        config = load_sync_config()
+        current_epoch = max(1, int(config.get("epoch", 1)))
+        requested_epoch = int(supplied_epoch)
+        if requested_epoch > current_epoch:
+            return jsonify({
+                "error": "center_epoch_stale",
+                "message": "Este centro pertenece a una generación de autoridad anterior. Se intentará el otro centro configurado.",
+                "current_epoch": current_epoch,
+                "requested_epoch": requested_epoch,
+            }), 409
+        return None
+
     def kiosk_name():
         return (request.headers.get("X-Kiosk-Name") or "Cliente API").strip()[:200]
 
