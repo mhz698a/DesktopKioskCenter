@@ -100,6 +100,24 @@ class SyncEngineTests(unittest.TestCase):
         self.assertEqual(self.replica_sync.apply_events([event]), 0)
         self.assertEqual(len(self.replica.list_internal_students()), 1)
 
+    def test_managed_kiosk_configuration_is_replicated(self):
+        kiosk = {
+            "id": "kiosk-stable-id",
+            "name": "Kiosco 01",
+            "host": "192.168.1.21",
+            "port": 7085,
+            "token": "shared-token",
+        }
+        self.primary.replace_managed_kiosks([kiosk])
+        events = self._events(self.primary)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["entity"], "managed_kiosks")
+        self.replica_sync.apply_events(events)
+        replicated = self.replica.list_managed_kiosks()
+        self.assertEqual(len(replicated), 1)
+        self.assertEqual(replicated[0]["id"], "kiosk-stable-id")
+        self.assertEqual(replicated[0]["host"], "192.168.1.21")
+
     def test_snapshot_bootstrap_copies_shared_records_and_sequence(self):
         self.primary.add_internal_student({
             "nombres": "Eva",
