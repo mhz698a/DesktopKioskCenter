@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from api_server import ApiServer, create_api_app
 from database import Database
@@ -19,6 +20,33 @@ class ApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_stale_center_epoch_is_rejected_before_handling_api_request(self):
+        with patch("api_server.load_sync_config", return_value={"epoch": 2}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "3"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["error"], "center_epoch_stale")
+        self.assertEqual(self.db.list_kiosk_heartbeats(), [])
+
+    def test_invalid_center_epoch_header_is_rejected(self):
+        with patch("api_server.load_sync_config", return_value={"epoch": 2}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "two"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "invalid_center_epoch")
 
     def test_student_registers_and_duplicate_returns_409(self):
         payload = {
