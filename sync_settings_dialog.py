@@ -93,7 +93,7 @@ class SyncSettingsDialog(QDialog):
         role_names = {
             "standalone": "Independiente (sin sincronización)",
             "primary": (
-                "Principal temporal — autoridad de escritura"
+                "Principal — autoridad asumida por promoción manual"
                 if config.get("promotion")
                 else "Principal — autoridad de escritura"
             ),
