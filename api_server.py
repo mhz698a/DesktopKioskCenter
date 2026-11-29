@@ -169,6 +169,13 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         except sqlite3.IntegrityError:
             safe_request_log(email, "Alumno interno", "registro_alumno", "duplicado", DUPLICATE_STUDENT_MESSAGE)
             return response(False, DUPLICATE_STUDENT_MESSAGE, 409)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro de alumno en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except sqlite3.Error:
             logger.exception("Falló el registro de un alumno.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
@@ -243,6 +250,13 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 employee_number, user_type, "registro_personal", "duplicado", message
             )
             return response(False, message, 409)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro de personal en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except (sqlite3.Error, ValueError):
             logger.exception("Falló el registro de un docente o administrativo.")
             return response(
@@ -336,6 +350,13 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         except ValueError as exc:
             safe_request_log(email or names, user_type, "registro_externo", "validación fallida", str(exc))
             return response(False, str(exc), 400)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro externo en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except sqlite3.Error:
             logger.exception("Falló el registro de un usuario externo.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
