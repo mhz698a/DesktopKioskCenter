@@ -66,8 +66,10 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 result=str(result or "")[:100],
                 message=str(message or "")[:500],
             )
+            return True
         except Exception:
             logger.exception("No se pudo guardar el log de una petición REST.")
+            return False
 
     def safe_access_log(record, fallback_identifier=""):
         try:
@@ -80,8 +82,10 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 universidad_externa=str(record.get("universidad", "") or ""),
                 tipo_usuario=str(record.get("tipo_usuario", "") or ""),
             )
+            return True
         except Exception:
             logger.exception("No se pudo guardar el log de un acceso REST.")
+            return False
 
     @app.get("/api/v1/catalog/faculties")
     def faculty_catalog():
@@ -116,8 +120,18 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             safe_request_log(identifier, "", "unlock_login", "no registrado", LOGIN_UNKNOWN_MESSAGE)
             return response(False, LOGIN_UNKNOWN_MESSAGE, 401)
 
-        safe_request_log(identifier, user.get("tipo_usuario", ""), "unlock_login", "registrado", "Sesión iniciada correctamente.")
-        safe_access_log(user, fallback_identifier=identifier)
+        request_logged = safe_request_log(
+            identifier, user.get("tipo_usuario", ""), "unlock_login",
+            "registrado", "Sesión iniciada correctamente."
+        )
+        access_logged = safe_access_log(user, fallback_identifier=identifier)
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El Centro no pudo confirmar el registro del acceso en la base principal. "
+                "No se inició la sesión; comprueba la conexión de sincronización.",
+                503,
+            )
         return response(True, "Sesión iniciada correctamente.", 200)
 
     @app.post("/api/v1/users/register/alumno")
@@ -159,8 +173,19 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             logger.exception("Falló el registro de un alumno.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
 
-        safe_request_log(email, "Alumno interno", "registro_alumno", "registrado", STUDENT_REGISTERED_MESSAGE)
-        safe_access_log({**record, "tipo_usuario": "Alumno interno"}, fallback_identifier=expediente)
+        request_logged = safe_request_log(
+            email, "Alumno interno", "registro_alumno", "registrado", STUDENT_REGISTERED_MESSAGE
+        )
+        access_logged = safe_access_log(
+            {**record, "tipo_usuario": "Alumno interno"}, fallback_identifier=expediente
+        )
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El alumno se guardó, pero no se pudo confirmar su auditoría en la base principal. "
+                "Comprueba la sincronización antes de repetir el registro.",
+                503,
+            )
         return response(True, STUDENT_REGISTERED_MESSAGE, 201)
 
     @app.post("/api/v1/users/register/personal")
@@ -227,13 +252,20 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             )
 
         message = f"Registro de {user_type.lower()} completado con éxito."
-        safe_request_log(
+        request_logged = safe_request_log(
             employee_number, user_type, "registro_personal", "registrado", message
         )
-        safe_access_log(
+        access_logged = safe_access_log(
             {**record, "expediente": employee_number},
             fallback_identifier=employee_number,
         )
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El registro de personal se guardó, pero no se pudo confirmar su auditoría "
+                "en la base principal. Comprueba la sincronización antes de repetirlo.",
+                503,
+            )
         return response(True, message, 201)
 
     @app.post("/api/v1/users/register/externo")
@@ -308,8 +340,17 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             logger.exception("Falló el registro de un usuario externo.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
 
-        safe_request_log(email or names, user_type, "registro_externo", "registrado", EXTERNAL_REGISTERED_MESSAGE)
-        safe_access_log(record)
+        request_logged = safe_request_log(
+            email or names, user_type, "registro_externo", "registrado", EXTERNAL_REGISTERED_MESSAGE
+        )
+        access_logged = safe_access_log(record)
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El usuario se guardó, pero no se pudo confirmar su auditoría en la base principal. "
+                "Comprueba la sincronización antes de repetir el registro.",
+                503,
+            )
         return response(True, EXTERNAL_REGISTERED_MESSAGE, 201)
 
     @app.post("/api/v1/sync/pair")
