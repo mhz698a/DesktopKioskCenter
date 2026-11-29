@@ -1,0 +1,183 @@
+"""Configuration dialog for pairing the two DesktopKioskCenter installations."""
+from __future__ import annotations
+
+from PyQt6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from sync_engine import (
+    SyncEngine,
+    configure_primary,
+    join_primary,
+    load_sync_config,
+)
+
+
+class SyncSettingsDialog(QDialog):
+    def __init__(self, database, parent=None):
+        super().__init__(parent)
+        self.database = database
+        self.engine = SyncEngine(database)
+        self.setWindowTitle("Sincronización entre centros")
+        self.setMinimumWidth(560)
+
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Configura esta instalación como nodo principal o conéctala como réplica. "
+            "Solo el nodo principal acepta modificaciones; la réplica reenvía los cambios "
+            "y mantiene una copia local actualizada."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self.role_label = QLabel()
+        self.node_label = QLabel()
+        self.cluster_label = QLabel()
+        self.peer_label = QLabel()
+        form = QFormLayout()
+        form.addRow("Rol:", self.role_label)
+        form.addRow("Identidad local:", self.node_label)
+        form.addRow("Grupo:", self.cluster_label)
+        form.addRow("Nodo remoto:", self.peer_label)
+        layout.addLayout(form)
+
+        self.create_primary_button = QPushButton("Crear grupo principal")
+        self.join_replica_button = QPushButton("Conectar como réplica")
+        self.create_primary_button.clicked.connect(self.create_primary)
+        self.join_replica_button.clicked.connect(self.join_replica)
+        layout.addWidget(self.create_primary_button)
+        layout.addWidget(self.join_replica_button)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.accept)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+        self.refresh_status()
+
+    def refresh_status(self):
+        config = load_sync_config()
+        role_names = {
+            "standalone": "Independiente (sin sincronización)",
+            "primary": "Principal — autoridad de escritura",
+            "replica": "Réplica — reenvía escrituras al principal",
+        }
+        self.role_label.setText(role_names.get(config.get("role"), "Desconocido"))
+        self.node_label.setText(str(config.get("node_id", "")))
+        self.cluster_label.setText(str(config.get("cluster_id") or "Sin configurar"))
+        peer = config.get("peer_node_id") or config.get("primary_node_id") or "Sin emparejar"
+        self.peer_label.setText(str(peer))
+        is_primary = config.get("role") == "primary"
+        is_replica = config.get("role") == "replica"
+        paired_primary = is_primary and bool(config.get("peer_node_id"))
+        self.create_primary_button.setEnabled(not is_replica and not paired_primary)
+        self.create_primary_button.setText(
+            "Generar código de emparejamiento"
+            if is_primary else "Crear grupo principal"
+        )
+        self.join_replica_button.setEnabled(not is_primary and not is_replica)
+        self.join_replica_button.setText(
+            "Conectar como réplica" if not is_replica else "Esta instalación ya es réplica"
+        )
+
+    def create_primary(self):
+        config = load_sync_config()
+        if config.get("role") == "replica":
+            QMessageBox.warning(
+                self,
+                "No permitido",
+                "Una réplica debe promoverse mediante el procedimiento de recuperación, "
+                "no creando un grupo principal desde esta pantalla.",
+            )
+            return
+        if config.get("role") == "primary" and config.get("peer_node_id"):
+            QMessageBox.warning(
+                self,
+                "Grupo ya emparejado",
+                "Este grupo ya tiene una réplica. No se puede reemplazar el emparejamiento "
+                "desde esta pantalla.",
+            )
+            return
+        if config.get("role") == "primary":
+            answer = QMessageBox.question(
+                self,
+                "Regenerar emparejamiento",
+                "Se invalidará el código de emparejamiento anterior. ¿Continuar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        pairing = configure_primary()
+        self.engine.config.update(load_sync_config())
+        QMessageBox.information(
+            self,
+            "Grupo principal creado",
+            "Esta computadora es ahora el nodo principal. En la segunda computadora "
+            "selecciona «Conectar como réplica» e introduce estos datos:\n\n"
+            f"Dirección del principal: http://{self._local_ip()}:7085\n"
+            f"Código de emparejamiento:\n{pairing['pairing_code']}\n\n"
+            "El código se acepta una sola vez. Mantén abierta esta aplicación durante "
+            "el emparejamiento.",
+        )
+        self.refresh_status()
+
+    def join_replica(self):
+        if not self.engine.can_bootstrap():
+            QMessageBox.warning(
+                self,
+                "La base local contiene datos",
+                "Esta instalación ya contiene usuarios, historial o catálogos propios. "
+                "No se sobrescribirán. Primero se debe consolidar su información con "
+                "la base principal y después repetir el emparejamiento.",
+            )
+            return
+
+        primary_url, ok = self._get_text(
+            "Dirección del principal",
+            "Introduce la dirección que muestra DesktopKioskCenter principal:",
+            "http://192.168.1.10:7085",
+        )
+        if not ok or not primary_url.strip():
+            return
+        pairing_code, ok = self._get_text(
+            "Código de emparejamiento",
+            "Introduce el código de un solo uso generado en el principal:",
+            "",
+        )
+        if not ok or not pairing_code.strip():
+            return
+        try:
+            result = join_primary(primary_url.strip(), pairing_code.strip())
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "No se pudo emparejar",
+                str(exc),
+            )
+            return
+        self.engine.config.update(load_sync_config())
+        QMessageBox.information(
+            self,
+            "Réplica emparejada",
+            "La conexión quedó configurada. La réplica comenzará a descargar el snapshot "
+            "inicial y después recibirá los cambios confirmados automáticamente. "
+            "Las modificaciones realizadas desde esta computadora se enviarán al principal.\n\n"
+            f"Identidad de réplica: {result['node_id']}",
+        )
+        self.refresh_status()
+
+    @staticmethod
+    def _get_text(title, label, default):
+        from PyQt6.QtWidgets import QInputDialog
+        return QInputDialog.getText(None, title, label, text=default)
+
+    def _local_ip(self):
+        detect = getattr(self.parent(), "detect_server_ip", None)
+        return detect() if callable(detect) else "IP_DE_ESTA_COMPUTADORA"
