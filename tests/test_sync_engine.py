@@ -1,6 +1,7 @@
 """Tests for primary/replica SQLite event synchronization."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from sync_engine import (
     accept_pairing,
     configure_primary,
     load_sync_config,
+    save_sync_config,
 )
 
 
@@ -87,6 +89,20 @@ class SyncEngineTests(unittest.TestCase):
         self.assertFalse(accept_pairing(
             saved, "another-replica", pairing["pairing_code"], path=config_path
         )[0])
+
+    def test_expired_pairing_code_is_invalidated(self):
+        config_path = Path(self.temp_dir.name) / "primary-sync.json"
+        pairing = configure_primary(config_path)
+        config = load_sync_config(config_path)
+        config["pairing_expires_at"] = time.time() - 1
+        save_sync_config(config, config_path)
+
+        ok, message = accept_pairing(
+            config, "replica-test-node", pairing["pairing_code"], path=config_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("expiró", message.lower())
+        self.assertEqual(load_sync_config(config_path)["pairing_code"], "")
 
     def test_pairing_code_locks_after_five_failed_attempts(self):
         config_path = Path(self.temp_dir.name) / "primary-sync.json"
