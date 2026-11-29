@@ -16,7 +16,7 @@ QLabel#clockLabel {
     font-size: 21px;
     font-weight: 700;
 }
-QLabel#dateLabel, QLabel#serverIpLabel {
+QLabel#dateLabel, QLabel#serverIpLabel, QLabel#peerCenterLabel {
     color: #d9e5f0;
     font-size: 11px;
 }
