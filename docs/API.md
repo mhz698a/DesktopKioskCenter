@@ -26,6 +26,50 @@ La IP del cliente no se envía en el JSON. El servidor usa la IP remota de la co
 
 Todas las rutas POST reciben JSON. Las respuestas de las rutas funcionales contienen `unlocked` y `message`.
 
+## Sincronización de dos centros
+
+El Centro puede ejecutarse como instalación independiente, nodo principal o réplica. El principal conserva la autoridad de escritura; la réplica mantiene una SQLite local y reenvía al principal las operaciones de modificación. Los archivos SQLite nunca se comparten directamente por red.
+
+### Emparejamiento — `POST /api/v1/sync/pair`
+
+El principal genera desde el diálogo **Sincronización** un código de un solo uso. La réplica envía su `node_id` y ese código junto con su dirección LAN anunciada. El principal admite una única réplica emparejada.
+
+~~~json
+{
+  "node_id": "UUID-DE-LA-REPLICA",
+  "pairing_code": "CODIGO-DE-UN-SOLO-USO",
+  "peer_url": "http://192.168.1.11:7085"
+}
+~~~
+
+La respuesta contiene `cluster_id`, `primary_node_id` y `epoch`. El secreto HMAC se deriva durante el emparejamiento; no se devuelve en la respuesta.
+
+### Estado local — `GET /api/v1/sync/status`
+
+Devuelve el rol, identidad, secuencia local, secuencia aplicada, estado de bootstrap y si existe un emparejamiento. No expone el secreto de sincronización.
+
+### Descargar cambios — `POST /api/v1/sync/pull`
+
+Endpoint autenticado entre nodos. La réplica envía su cursor y solicita un snapshot inicial o los eventos posteriores:
+
+~~~json
+{
+  "node_id": "UUID-DE-LA-REPLICA",
+  "after_sequence": 1524,
+  "bootstrap": false
+}
+~~~
+
+El principal responde con un snapshot inicial o un lote ordenado de eventos y el estado temporal de los kioscos. La réplica aplica los eventos en orden dentro de una transacción SQLite y mantiene el cursor local.
+
+### Ejecutar modificaciones en el principal — `POST /api/v1/sync/execute`
+
+Endpoint autenticado y restringido a una lista permitida de métodos de escritura. La réplica lo utiliza para que la interfaz y la API local no escriban de manera independiente en su propia base.
+
+Las peticiones de sincronización requieren encabezados HMAC con identidad del nodo, marca temporal, nonce y firma del cuerpo. Se rechazan nonces repetidos, peticiones fuera de la ventana temporal y nodos que no sean la réplica emparejada.
+
+**Regla operativa:** si el principal no está disponible, la réplica no convierte automáticamente su copia en una base de escritura. La promoción de autoridad es un procedimiento administrativo independiente y no está incluida en esta etapa.
+
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
 ```json
