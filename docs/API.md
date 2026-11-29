@@ -32,7 +32,27 @@ El Centro puede ejecutarse como instalación independiente, nodo principal o ré
 
 ### Emparejamiento — `POST /api/v1/sync/pair`
 
-El principal genera desde el diálogo **Sincronización** un código de un solo uso. La réplica envía su `node_id` y ese código junto con su dirección LAN anunciada. El principal admite una única réplica emparejada.
+El principal genera desde el diálogo **Sincronización** un PIN numérico de seis dígitos. Vence en cinco minutos, permite cinco intentos fallidos y solo se acepta una vez. La réplica primero comprueba `GET /ping` para validar que el servicio REST del principal sea alcanzable; solo entonces solicita el PIN y envía su `node_id` y su dirección LAN anunciada. El principal admite una única réplica emparejada.
+
+El PIN solo autoriza el alta inicial. La clave HMAC no se deriva de esos seis dígitos: el principal genera una clave aleatoria independiente y la entrega a la réplica cuando acepta el emparejamiento.
+
+### Diagnóstico de conectividad TCP 7085
+
+El servidor REST escucha por defecto en `0.0.0.0:7085`, de modo que debe aceptar conexiones desde otras computadoras. Un timeout al abrir `http://IP-DEL-PRINCIPAL:7085/ping` ocurre antes de validar el PIN: revisa que el Centro principal esté abierto, que ambos equipos estén en la misma LAN y que el Firewall de Windows permita conexiones entrantes TCP en el puerto 7085.
+
+En PowerShell **como administrador, en la computadora principal**, crea la regla de entrada:
+
+~~~powershell
+New-NetFirewallRule -DisplayName "DesktopKioskCenter TCP 7085" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -Profile Private
+~~~
+
+En la computadora réplica comprueba la ruta:
+
+~~~powershell
+Test-NetConnection 192.168.1.10 -Port 7085
+~~~
+
+`TcpTestSucceeded` debe ser `True`. También puedes abrir `http://192.168.1.10:7085/ping` en el navegador de la réplica; debe responder `{"status":"ok"}`. Sustituye la dirección de ejemplo por la IP real del principal.
 
 ~~~json
 {
@@ -42,7 +62,7 @@ El principal genera desde el diálogo **Sincronización** un código de un solo 
 }
 ~~~
 
-La respuesta contiene `cluster_id`, `primary_node_id` y `epoch`. El secreto HMAC se deriva durante el emparejamiento; no se devuelve en la respuesta.
+La respuesta contiene `cluster_id`, `primary_node_id`, `shared_secret` y `epoch`. `shared_secret` es una clave aleatoria independiente, de alta entropía, que se guarda en AppData de ambos nodos y no vuelve a mostrarse en la interfaz.
 
 ### Estado local — `GET /api/v1/sync/status`
 
