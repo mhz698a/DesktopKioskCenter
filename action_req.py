@@ -69,13 +69,14 @@ class ActionWorker(QRunnable):
 class ReceiveIPWorker(QRunnable):
     """Envía la IP del servidor a un equipo Kiosk en segundo plano."""
 
-    def __init__(self, kiosk, base_url, headers, primary_server_ip, secondary_server_ip=""):
+    def __init__(self, kiosk, base_url, headers, primary_server_ip, secondary_server_ip="", cluster_epoch=0):
         super().__init__()
         self.kiosk = kiosk
         self.base_url = base_url
         self.headers = headers
         self.primary_server_ip = str(primary_server_ip)
         self.secondary_server_ip = str(secondary_server_ip or "")
+        self.cluster_epoch = max(0, int(cluster_epoch))
         self.signals = ActionWorkerSignals()
 
     def _emit_error(self, title, message):
@@ -100,6 +101,7 @@ class ReceiveIPWorker(QRunnable):
                     "data": {
                         "primary_center_ip": self.primary_server_ip,
                         "secondary_center_ip": self.secondary_server_ip,
+                        "cluster_epoch": self.cluster_epoch,
                     },
                 },
                 timeout=(2, 2),
@@ -127,7 +129,8 @@ class ReceiveIPWorker(QRunnable):
                 "IP enviada",
                 f"Se enviaron las direcciones de los centros al equipo «{self.kiosk.name}»: "
                 f"principal {self.primary_server_ip}, secundaria "
-                f"{self.secondary_server_ip or 'no configurada'}.",
+                f"{self.secondary_server_ip or 'no configurada'}, "
+                f"generación {self.cluster_epoch}.",
             )
         except requests.RequestException as exc:
             self._emit_error(
@@ -145,12 +148,13 @@ class ReceiveIPWorker(QRunnable):
 class BulkReceiveIPWorker(QRunnable):
     """Envía la IP del servidor a todos los equipos con concurrencia limitada."""
 
-    def __init__(self, kiosks, headers, primary_server_ip, secondary_server_ip="", max_workers=8):
+    def __init__(self, kiosks, headers, primary_server_ip, secondary_server_ip="", max_workers=8, cluster_epoch=0):
         super().__init__()
         self.kiosks = list(kiosks)
         self.headers = dict(headers)
         self.primary_server_ip = str(primary_server_ip)
         self.secondary_server_ip = str(secondary_server_ip or "")
+        self.cluster_epoch = max(0, int(cluster_epoch))
         self.max_workers = max(1, int(max_workers))
         self.signals = ActionWorkerSignals()
 
@@ -164,6 +168,7 @@ class BulkReceiveIPWorker(QRunnable):
                     "data": {
                         "primary_center_ip": self.primary_server_ip,
                         "secondary_center_ip": self.secondary_server_ip,
+                        "cluster_epoch": self.cluster_epoch,
                     },
                 },
                 timeout=(2, 2),
