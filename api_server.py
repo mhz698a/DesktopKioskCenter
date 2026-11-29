@@ -35,6 +35,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
     app = Flask("DesktopKioskCenterAPI")
     sync_engine = sync_engine or SyncEngine(database)
     app.extensions["desktopkioskcenter_sync_engine"] = sync_engine
+    sync_pair_lock = threading.Lock()
 
     def response(unlocked: bool, message: str, status: int):
         return jsonify({"unlocked": unlocked, "message": message}), status
@@ -398,16 +399,20 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 "ok": False,
                 "message": "El código de emparejamiento debe contener seis dígitos.",
             }), 400
-        ok, message = accept_pairing(sync_engine.config, node_id, pairing_code, peer_url)
-        if not ok:
-            return jsonify({"ok": False, "message": message}), 403
-        return jsonify({
-            "ok": True,
-            "cluster_id": sync_engine.config["cluster_id"],
-            "primary_node_id": sync_engine.config["node_id"],
-            "shared_secret": sync_engine.config["shared_secret"],
-            "epoch": int(sync_engine.config.get("epoch", 1)),
-        }), 200
+        with sync_pair_lock:
+            ok, message = accept_pairing(
+                sync_engine.config, node_id, pairing_code, peer_url
+            )
+            if not ok:
+                return jsonify({"ok": False, "message": message}), 403
+            result = {
+                "ok": True,
+                "cluster_id": sync_engine.config["cluster_id"],
+                "primary_node_id": sync_engine.config["node_id"],
+                "shared_secret": sync_engine.config["shared_secret"],
+                "epoch": int(sync_engine.config.get("epoch", 1)),
+            }
+        return jsonify(result), 200
 
     @app.get("/api/v1/sync/status")
     def sync_status():
