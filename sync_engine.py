@@ -31,8 +31,8 @@ SYNC_TABLES = {
     "universities": ("id", ("id", "name")),
     "kiosk_status_codes": ("status_code", ("status_code", "label")),
     "managed_kiosks": ("id", ("id", "name", "host", "port", "token", "sort_order")),
-    "received_logins": ("id", ("id", "received_at", "kiosk_name", "client_ip", "identifier", "user_type", "action", "result", "message")),
-    "access_logs": ("id", ("id", "accessed_at", "kiosk_name", "nombres", "apellidos", "expediente", "facultad", "universidad_externa", "tipo_usuario")),
+    "received_logins": ("id", ("id", "received_at", "kiosk_name", "client_ip", "identifier", "user_type", "action", "result", "message", "request_id")),
+    "access_logs": ("id", ("id", "accessed_at", "kiosk_name", "nombres", "apellidos", "expediente", "facultad", "universidad_externa", "tipo_usuario", "request_id")),
 }
 
 REMOTE_WRITE_METHODS = frozenset({
