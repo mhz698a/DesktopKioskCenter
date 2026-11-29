@@ -33,7 +33,7 @@ class ApiTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.get_json()["error"], "center_epoch_stale")
-        self.assertEqual(self.db.list_kiosk_heartbeats(), [])
+        self.assertIsNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
 
     def test_invalid_center_epoch_header_is_rejected(self):
         with patch("api_server.load_sync_config", return_value={"epoch": 2}):
