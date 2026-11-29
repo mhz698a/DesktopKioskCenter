@@ -148,7 +148,8 @@ class Database:
                     user_type TEXT NOT NULL DEFAULT '',
                     action TEXT NOT NULL DEFAULT 'login',
                     result TEXT NOT NULL DEFAULT '',
-                    message TEXT NOT NULL DEFAULT ''
+                    message TEXT NOT NULL DEFAULT '',
+                    request_id TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS access_logs (
@@ -160,7 +161,8 @@ class Database:
                     expediente TEXT NOT NULL DEFAULT '',
                     facultad TEXT NOT NULL DEFAULT '',
                     universidad_externa TEXT NOT NULL DEFAULT '',
-                    tipo_usuario TEXT NOT NULL DEFAULT ''
+                    tipo_usuario TEXT NOT NULL DEFAULT '',
+                    request_id TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_access_logs_accessed_at
@@ -261,6 +263,24 @@ class Database:
                 connection.execute(
                     "ALTER TABLE external_users ADD COLUMN email TEXT NOT NULL DEFAULT ''"
                 )
+
+            for log_table in ("received_logins", "access_logs"):
+                log_columns = {
+                    row["name"] for row in connection.execute(f"PRAGMA table_info({log_table})")
+                }
+                if "request_id" not in log_columns:
+                    connection.execute(
+                        f"ALTER TABLE {log_table} ADD COLUMN request_id TEXT NOT NULL DEFAULT ''"
+                    )
+
+            connection.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS idx_received_logins_request_id_unique
+                   ON received_logins(request_id) WHERE TRIM(request_id) <> ''"""
+            )
+            connection.execute(
+                """CREATE UNIQUE INDEX IF NOT EXISTS idx_access_logs_request_id_unique
+                   ON access_logs(request_id) WHERE TRIM(request_id) <> ''"""
+            )
 
             connection.execute(
                 """CREATE UNIQUE INDEX IF NOT EXISTS idx_internal_students_email_unique
@@ -1589,28 +1609,48 @@ class Database:
         self, *, kiosk_name: str = "", nombres: str = "", apellidos: str = "",
         expediente: str = "", facultad: str = "", universidad_externa: str = "",
         tipo_usuario: str = "", accessed_at: str | None = None,
+        request_id: str = "",
     ) -> int:
         """Registra un acceso para que lo invoque el servicio de autenticación."""
         values = (kiosk_name.strip(), nombres.strip(), apellidos.strip(),
                   expediente.strip(), facultad.strip(), universidad_externa.strip(),
                   tipo_usuario.strip())
+        normalized_request_id = str(request_id or "").strip()[:128]
         with self.connection() as connection:
-            if accessed_at:
-                cursor = connection.execute(
-                    """INSERT INTO access_logs
-                       (accessed_at, kiosk_name, nombres, apellidos, expediente,
-                        facultad, universidad_externa, tipo_usuario)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (accessed_at.strip(), *values),
-                )
-            else:
-                cursor = connection.execute(
-                    """INSERT INTO access_logs
-                       (kiosk_name, nombres, apellidos, expediente, facultad,
-                        universidad_externa, tipo_usuario)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    values,
-                )
+            if normalized_request_id:
+                existing = connection.execute(
+                    "SELECT id FROM access_logs WHERE request_id = ?",
+                    (normalized_request_id,),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"])
+            try:
+                if accessed_at:
+                    cursor = connection.execute(
+                        """INSERT INTO access_logs
+                           (accessed_at, kiosk_name, nombres, apellidos, expediente,
+                            facultad, universidad_externa, tipo_usuario, request_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (accessed_at.strip(), *values, normalized_request_id),
+                    )
+                else:
+                    cursor = connection.execute(
+                        """INSERT INTO access_logs
+                           (kiosk_name, nombres, apellidos, expediente, facultad,
+                            universidad_externa, tipo_usuario, request_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (*values, normalized_request_id),
+                    )
+            except sqlite3.IntegrityError:
+                if not normalized_request_id:
+                    raise
+                existing = connection.execute(
+                    "SELECT id FROM access_logs WHERE request_id = ?",
+                    (normalized_request_id,),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"])
+                raise
             return int(cursor.lastrowid)
 
     def record_manual_user_session(
@@ -1914,29 +1954,50 @@ class Database:
         action: str = "login",
         result: str = "",
         message: str = "",
+        request_id: str = "",
     ) -> int:
         """Guarda un evento de login/registro recibido y devuelve su id.
 
         El futuro endpoint central puede llamar este método cada vez que procese
         una solicitud de un cliente. Se mantiene separado de la interfaz.
         """
+        normalized_request_id = str(request_id or "").strip()[:128]
         with self.connection() as connection:
-            cursor = connection.execute(
-                """
-                INSERT INTO received_logins
-                    (kiosk_name, client_ip, identifier, user_type, action, result, message)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    kiosk_name.strip(),
-                    client_ip.strip(),
-                    identifier.strip(),
-                    user_type.strip(),
-                    action.strip(),
-                    result.strip(),
-                    message.strip(),
-                ),
-            )
+            if normalized_request_id:
+                existing = connection.execute(
+                    "SELECT id FROM received_logins WHERE request_id = ?",
+                    (normalized_request_id,),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"])
+            try:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO received_logins
+                        (kiosk_name, client_ip, identifier, user_type, action, result, message, request_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        kiosk_name.strip(),
+                        client_ip.strip(),
+                        identifier.strip(),
+                        user_type.strip(),
+                        action.strip(),
+                        result.strip(),
+                        message.strip(),
+                        normalized_request_id,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                if not normalized_request_id:
+                    raise
+                existing = connection.execute(
+                    "SELECT id FROM received_logins WHERE request_id = ?",
+                    (normalized_request_id,),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"])
+                raise
             return int(cursor.lastrowid)
 
     def count_received_logins(self) -> dict:
