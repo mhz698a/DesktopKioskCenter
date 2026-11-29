@@ -10,6 +10,14 @@ from werkzeug.serving import make_server
 
 from database import Database
 from user_catalogs import INTERNAL_STAFF_TYPES
+from sync_engine import (
+    REMOTE_WRITE_METHODS,
+    SyncEngine,
+    SyncReplicator,
+    accept_pairing,
+    load_sync_config,
+    verify_sync_request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +29,11 @@ EXTERNAL_REGISTERED_MESSAGE = "Registro de usuario completado con éxito."
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
-def create_api_app(database: Database) -> Flask:
+def create_api_app(database: Database, sync_engine: SyncEngine | None = None) -> Flask:
     """Crea la app Flask para servirla o probarla sin abrir un puerto TCP."""
     app = Flask("DesktopKioskCenterAPI")
+    sync_engine = sync_engine or SyncEngine(database)
+    app.extensions["desktopkioskcenter_sync_engine"] = sync_engine
 
     def response(unlocked: bool, message: str, status: int):
         return jsonify({"unlocked": unlocked, "message": message}), status
@@ -302,6 +312,90 @@ def create_api_app(database: Database) -> Flask:
         safe_access_log(record)
         return response(True, EXTERNAL_REGISTERED_MESSAGE, 201)
 
+    @app.post("/api/v1/sync/pair")
+    def sync_pair():
+        """Empareja una única réplica usando un código de un solo uso."""
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        node_id = str(payload.get("node_id") or "").strip()
+        pairing_code = str(payload.get("pairing_code") or "")
+        if not node_id or len(node_id) > 100 or not pairing_code:
+            return jsonify({"ok": False, "message": "Faltan los datos de emparejamiento."}), 400
+        ok, message = accept_pairing(sync_engine.config, node_id, pairing_code)
+        if not ok:
+            return jsonify({"ok": False, "message": message}), 403
+        return jsonify({
+            "ok": True,
+            "cluster_id": sync_engine.config["cluster_id"],
+            "primary_node_id": sync_engine.config["node_id"],
+            "epoch": int(sync_engine.config.get("epoch", 1)),
+        }), 200
+
+    @app.get("/api/v1/sync/status")
+    def sync_status():
+        """Devuelve estado local, sin exponer credenciales ni secretos."""
+        return jsonify(sync_engine.status()), 200
+
+    def authorize_sync_request():
+        if not verify_sync_request(request, sync_engine.config, database):
+            return jsonify({"ok": False, "message": "Solicitud de sincronización no autorizada."}), 403
+        return None
+
+    @app.post("/api/v1/sync/pull")
+    def sync_pull():
+        error = authorize_sync_request()
+        if error is not None:
+            return error
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        try:
+            after_sequence = int(payload.get("after_sequence", 0))
+            if after_sequence < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "message": "after_sequence no es válido."}), 400
+        try:
+            result = sync_engine.build_pull_response(
+                after_sequence=after_sequence,
+                bootstrap=bool(payload.get("bootstrap")),
+                requesting_node=str(payload.get("node_id") or ""),
+            )
+        except PermissionError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 403
+        except (ValueError, sqlite3.Error) as exc:
+            logger.exception("No se pudo preparar el lote de sincronización.")
+            return jsonify({"ok": False, "message": str(exc)}), 500
+        return jsonify(result), 200
+
+    @app.post("/api/v1/sync/execute")
+    def sync_execute():
+        """Ejecuta una mutación autorizada en la base principal."""
+        error = authorize_sync_request()
+        if error is not None:
+            return error
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        method_name = str(payload.get("method") or "")
+        args = payload.get("args", [])
+        kwargs = payload.get("kwargs", {})
+        if method_name not in REMOTE_WRITE_METHODS:
+            return jsonify({"ok": False, "message": "La operación no está permitida."}), 403
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
+            return jsonify({"ok": False, "message": "Los argumentos de la operación no son válidos."}), 400
+        try:
+            result = getattr(database, method_name)(*args, **kwargs)
+            return jsonify({"ok": True, "result": result, "sequence": sync_engine.latest_sequence()}), 200
+        except sqlite3.IntegrityError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 409
+        except (ValueError, TypeError) as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 400
+        except Exception:
+            logger.exception("Falló una operación remota (%s).", method_name)
+            return jsonify({"ok": False, "message": "El nodo principal no pudo completar la operación."}), 500
+
     @app.get("/ping")
     def ping():
         return jsonify({"status": "ok"}), 200
@@ -419,11 +513,13 @@ class ApiServer:
         self.host = host or os.environ.get("DESKTOPKIOSKCENTER_API_HOST", "0.0.0.0")
         self.port = int(port if port is not None else os.environ.get("DESKTOPKIOSKCENTER_API_PORT", "7085"))
         self.database = database
-        self.app = create_api_app(database)
+        self.sync_engine = SyncEngine(database)
+        self.app = create_api_app(database, sync_engine=self.sync_engine)
         self._server = None
         self._thread = None
         self._heartbeat_monitor_stop = threading.Event()
         self._heartbeat_monitor_thread = None
+        self._sync_replicator_thread = None
 
     def _monitor_stale_heartbeats(self):
         """Marca como offline a los clientes tras cuatro segundos sin heartbeat."""
@@ -444,18 +540,30 @@ class ApiServer:
             daemon=True,
         )
         self._thread.start()
-        self._heartbeat_monitor_thread = threading.Thread(
-            target=self._monitor_stale_heartbeats,
-            name="DesktopKioskCenter-HeartbeatMonitor",
-            daemon=True,
-        )
-        self._heartbeat_monitor_thread.start()
+        if self.sync_engine.config.get("role") != "replica":
+            self._heartbeat_monitor_thread = threading.Thread(
+                target=self._monitor_stale_heartbeats,
+                name="DesktopKioskCenter-HeartbeatMonitor",
+                daemon=True,
+            )
+            self._heartbeat_monitor_thread.start()
+        else:
+            replicator = SyncReplicator(self.sync_engine, self._heartbeat_monitor_stop)
+            self._sync_replicator_thread = threading.Thread(
+                target=replicator.run,
+                name="DesktopKioskCenter-SyncReplicator",
+                daemon=True,
+            )
+            self._sync_replicator_thread.start()
 
     def stop(self):
         self._heartbeat_monitor_stop.set()
         if self._heartbeat_monitor_thread is not None:
             self._heartbeat_monitor_thread.join(timeout=2)
         self._heartbeat_monitor_thread = None
+        if self._sync_replicator_thread is not None:
+            self._sync_replicator_thread.join(timeout=3)
+        self._sync_replicator_thread = None
         if self._server is None:
             return
         self._server.shutdown()
