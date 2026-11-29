@@ -1,0 +1,153 @@
+"""Tests for primary/replica SQLite event synchronization."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from database import Database
+from sync_engine import BootstrapConflictError, SyncEngine
+
+
+class SyncEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.primary = Database(db_path=root / "primary.sqlite3", legacy_dir=root / "legacy")
+        self.replica = Database(db_path=root / "replica.sqlite3", legacy_dir=root / "legacy")
+        self.primary.initialize()
+        self.replica.initialize()
+        self.primary_sync = SyncEngine(self.primary)
+        self.replica_sync = SyncEngine(self.replica)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    @staticmethod
+    def _events(database, after=0):
+        with database.connection() as connection:
+            rows = connection.execute(
+                """SELECT sequence, event_id, source_node_id, entity, operation,
+                          record_key, payload, created_at
+                   FROM sync_outbox WHERE sequence > ? ORDER BY sequence""",
+                (after,),
+            ).fetchall()
+        return [
+            {
+                "sequence": row["sequence"],
+                "event_id": row["event_id"],
+                "source_node_id": row["source_node_id"],
+                "entity": row["entity"],
+                "operation": row["operation"],
+                "record_key": row["record_key"],
+                "payload": json.loads(row["payload"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def test_insert_update_and_delete_are_replicated_in_sequence(self):
+        student_id = self.primary.add_internal_student({
+            "nombres": "Ana",
+            "apellidos": "Pérez",
+            "email": "ana.sync@example.com",
+            "facultad": "Facultad de Informática",
+            "expediente": "SYNC-100",
+        })
+        first_batch = self._events(self.primary)
+        self.assertEqual(len(first_batch), 1)
+        self.assertEqual(first_batch[0]["entity"], "internal_students")
+        self.assertEqual(first_batch[0]["operation"], "insert")
+
+        self.assertEqual(self.replica_sync.apply_events(first_batch), 1)
+        self.assertEqual(
+            self.replica.list_internal_students()[0]["email"],
+            "ana.sync@example.com",
+        )
+
+        self.primary.update_internal_student(student_id, {
+            "nombres": "Ana María",
+            "apellidos": "Pérez",
+            "email": "ana.maria.sync@example.com",
+            "facultad": "Facultad de Derecho",
+            "expediente": "SYNC-101",
+        })
+        second_batch = self._events(self.primary, after=1)
+        self.assertEqual(self.replica_sync.apply_events(second_batch), 1)
+        self.assertEqual(
+            self.replica.list_internal_students()[0]["expediente"],
+            "SYNC-101",
+        )
+
+        self.primary.delete_internal_student(student_id)
+        third_batch = self._events(self.primary, after=2)
+        self.assertEqual(self.replica_sync.apply_events(third_batch), 1)
+        self.assertEqual(self.replica.list_internal_students(), [])
+
+    def test_reapplying_an_already_confirmed_event_does_not_duplicate_data(self):
+        self.primary.add_internal_student({
+            "nombres": "Luis",
+            "apellidos": "López",
+            "email": "luis.sync@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "SYNC-200",
+        })
+        event = self._events(self.primary)[0]
+        self.assertEqual(self.replica_sync.apply_events([event]), 1)
+        self.assertEqual(self.replica_sync.apply_events([event]), 0)
+        self.assertEqual(len(self.replica.list_internal_students()), 1)
+
+    def test_snapshot_bootstrap_copies_shared_records_and_sequence(self):
+        self.primary.add_internal_student({
+            "nombres": "Eva",
+            "apellidos": "García",
+            "email": "eva.sync@example.com",
+            "facultad": "Facultad de Química",
+            "expediente": "SYNC-300",
+        })
+        payload = self.primary_sync.build_pull_response(
+            after_sequence=0,
+            bootstrap=True,
+            requesting_node="replica-node",
+        )
+        self.replica_sync.apply_snapshot(payload)
+        self.assertEqual(len(self.replica.list_internal_students()), 1)
+        with self.replica.connection() as connection:
+            cursor = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='last_sequence'"
+            ).fetchone()
+        self.assertEqual(int(cursor["value"]), payload["sequence"])
+
+    def test_snapshot_refuses_to_overwrite_existing_user_data(self):
+        self.replica.add_internal_student({
+            "nombres": "Local",
+            "apellidos": "Registro",
+            "email": "local.sync@example.com",
+            "facultad": "Facultad de Filosofía",
+            "expediente": "LOCAL-1",
+        })
+        payload = self.primary_sync.build_pull_response(
+            after_sequence=0,
+            bootstrap=True,
+            requesting_node="replica-node",
+        )
+        with self.assertRaises(BootstrapConflictError):
+            self.replica_sync.apply_snapshot(payload)
+        self.assertEqual(
+            self.replica.list_internal_students()[0]["email"],
+            "local.sync@example.com",
+        )
+
+    def test_custom_catalog_also_blocks_destructive_snapshot(self):
+        self.replica.add_faculty("Facultad local pendiente")
+        payload = self.primary_sync.build_pull_response(
+            after_sequence=0,
+            bootstrap=True,
+            requesting_node="replica-node",
+        )
+        with self.assertRaises(BootstrapConflictError):
+            self.replica_sync.apply_snapshot(payload)
+        self.assertIn("Facultad local pendiente", self.replica.list_faculties())
+
+
+if __name__ == "__main__":
+    unittest.main()
