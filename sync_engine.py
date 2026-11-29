@@ -491,73 +491,83 @@ class SyncEngine:
 
     def apply_events(self, events: list[dict[str, Any]], heartbeats=None) -> int:
         applied = 0
-        with self.database.connection() as connection:
-            current = connection.execute(
-                "SELECT value FROM sync_meta WHERE key='last_sequence'"
-            ).fetchone()
-            last_sequence = int(current["value"]) if current else 0
-            connection.execute("UPDATE sync_meta SET value='1' WHERE key='apply_remote'")
-            try:
-                for event in events:
-                    sequence = int(event["sequence"])
-                    event_id = str(event["event_id"])
-                    entity = str(event["entity"])
-                    operation = str(event["operation"])
-                    if entity not in SYNC_TABLES or operation not in {"insert", "update", "delete"}:
-                        raise ValueError("El evento contiene una entidad u operación no permitida.")
-                    if sequence <= last_sequence:
-                        continue
-                    if sequence != last_sequence + 1:
-                        raise ValueError(f"Secuencia incompleta: se esperaba {last_sequence + 1} y llegó {sequence}.")
-                    inserted = connection.execute(
-                        "INSERT OR IGNORE INTO sync_inbox(event_id, source_sequence) VALUES (?, ?)",
-                        (event_id, sequence),
-                    ).rowcount
-                    if inserted:
-                        primary_key, columns = SYNC_TABLES[entity]
-                        record_key = str(event["record_key"])
-                        if operation == "delete":
-                            connection.execute(
-                                f"DELETE FROM {entity} WHERE {primary_key} = ?",
-                                (record_key,),
+        failed_event = None
+        try:
+            with self.database.connection() as connection:
+                current = connection.execute(
+                    "SELECT value FROM sync_meta WHERE key='last_sequence'"
+                ).fetchone()
+                last_sequence = int(current["value"]) if current else 0
+                connection.execute("UPDATE sync_meta SET value='1' WHERE key='apply_remote'")
+                try:
+                    for event in events:
+                        failed_event = event
+                        sequence = int(event["sequence"])
+                        event_id = str(event["event_id"])
+                        entity = str(event["entity"])
+                        operation = str(event["operation"])
+                        if entity not in SYNC_TABLES or operation not in {"insert", "update", "delete"}:
+                            raise ValueError("El evento contiene una entidad u operación no permitida.")
+                        if sequence <= last_sequence:
+                            continue
+                        if sequence != last_sequence + 1:
+                            raise ValueError(
+                                f"Secuencia incompleta: se esperaba {last_sequence + 1} y llegó {sequence}."
                             )
-                        else:
-                            values = event.get("payload")
-                            if not isinstance(values, dict) or any(column not in values for column in columns):
-                                raise ValueError(f"El payload de {entity} está incompleto.")
-                            names = ", ".join(columns)
-                            placeholders = ", ".join("?" for _ in columns)
-                            updates = ", ".join(
-                                f"{column}=excluded.{column}" for column in columns if column != primary_key
-                            )
-                            connection.execute(
-                                f"""INSERT INTO {entity} ({names}) VALUES ({placeholders})
-                                    ON CONFLICT({primary_key}) DO UPDATE SET {updates}""",
-                                tuple(values[column] for column in columns),
-                            )
-                        applied += 1
-                    last_sequence = sequence
-                connection.execute(
-                    "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
-                    (str(last_sequence),),
-                )
-                self._replace_heartbeats(connection, heartbeats or [])
-            except Exception as exc:
-                if events:
-                    event = events[min(applied, len(events) - 1)]
+                        inserted = connection.execute(
+                            "INSERT OR IGNORE INTO sync_inbox(event_id, source_sequence) VALUES (?, ?)",
+                            (event_id, sequence),
+                        ).rowcount
+                        if inserted:
+                            primary_key, columns = SYNC_TABLES[entity]
+                            record_key = str(event["record_key"])
+                            if operation == "delete":
+                                connection.execute(
+                                    f"DELETE FROM {entity} WHERE {primary_key} = ?",
+                                    (record_key,),
+                                )
+                            else:
+                                values = event.get("payload")
+                                if not isinstance(values, dict) or any(column not in values for column in columns):
+                                    raise ValueError(f"El payload de {entity} está incompleto.")
+                                names = ", ".join(columns)
+                                placeholders = ", ".join("?" for _ in columns)
+                                updates = ", ".join(
+                                    f"{column}=excluded.{column}" for column in columns if column != primary_key
+                                )
+                                connection.execute(
+                                    f"""INSERT INTO {entity} ({names}) VALUES ({placeholders})
+                                        ON CONFLICT({primary_key}) DO UPDATE SET {updates}""",
+                                    tuple(values[column] for column in columns),
+                                )
+                            applied += 1
+                        last_sequence = sequence
                     connection.execute(
-                        """INSERT INTO sync_conflicts(event_id, entity, record_key, reason)
-                           VALUES (?, ?, ?, ?)""",
-                        (
-                            str(event.get("event_id", "unknown")),
-                            str(event.get("entity", "unknown")),
-                            str(event.get("record_key", "")),
-                            str(exc)[:1000],
-                        ),
+                        "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
+                        (str(last_sequence),),
                     )
-                raise
-            finally:
-                connection.execute("UPDATE sync_meta SET value='0' WHERE key='apply_remote'")
+                    self._replace_heartbeats(connection, heartbeats or [])
+                finally:
+                    connection.execute("UPDATE sync_meta SET value='0' WHERE key='apply_remote'")
+        except Exception as exc:
+            # Record the failure after the failed event transaction rolls back.
+            # Otherwise the conflict row would be rolled back with the batch.
+            if failed_event is not None:
+                try:
+                    with self.database.connection() as connection:
+                        connection.execute(
+                            """INSERT INTO sync_conflicts(event_id, entity, record_key, reason)
+                               VALUES (?, ?, ?, ?)""",
+                            (
+                                str(failed_event.get("event_id", "unknown")),
+                                str(failed_event.get("entity", "unknown")),
+                                str(failed_event.get("record_key", "")),
+                                str(exc)[:1000],
+                            ),
+                        )
+                except Exception:
+                    logger.exception("No se pudo registrar el conflicto de sincronización.")
+            raise
         return applied
 
     def pull_once(self) -> int:
