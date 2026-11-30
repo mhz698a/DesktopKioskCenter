@@ -44,7 +44,7 @@ El centro que inicia el grupo genera desde **Administración de centros** un PIN
 }
 ~~~
 
-La respuesta contiene `cluster_id`, `primary_node_id`, `shared_secret` y la generación de compatibilidad. El servicio que acepta el PIN asocia la identidad del otro centro y registra la dirección anunciada. El grupo admite un solo par, es decir, dos centros en total.
+La respuesta contiene `cluster_id`, `primary_node_id`, `shared_secret` y un campo interno `epoch` de compatibilidad. Ese campo no convierte a un centro en autoridad única y no se usa para bloquear escrituras de los nodos emparejados. El servicio que acepta el PIN asocia la identidad del otro centro y registra la dirección anunciada. El grupo admite un solo par, es decir, dos centros en total.
 
 El PIN únicamente autoriza el alta inicial. La clave HMAC es aleatoria, independiente del PIN y se usa para autenticar el tráfico entre las identidades emparejadas.
 
@@ -98,6 +98,32 @@ En una instalación nueva, **Administración de centros** permite configurar el 
 
 Una vez emparejados, ambos nodos aceptan escrituras locales. El panel muestra el centro par, contacto, última sincronización, cambios pendientes y conflictos. Una pérdida de contacto no bloquea el registro local: los cambios quedan en la outbox hasta recuperar conectividad.
 
+### Direcciones y conexión de los kioscos a ambos centros
+
+Desde **Equipos > Enviar direcciones de los centros a todas las PCs** o desde el editor de un kiosco, el Centro distribuye su dirección LAN local como preferida y la del centro emparejado como alternativa. Esto se calcula desde la IP de la instalación actual y la URL del otro nodo; no depende de si el vínculo se inició como `primary` o `replica`.
+
+El endpoint receptor está en DesktopKiosk, no en la API REST de este Centro:
+
+`POST http://IP-DEL-KIOSCO:7085/api/kiosk/receive`
+
+El cuerpo enviado por el Centro incluye:
+
+~~~json
+{
+  "action": "receive",
+  "data": {
+    "primary_center_ip": "192.168.1.10",
+    "secondary_center_ip": "192.168.1.11",
+    "server_control_ip": "192.168.1.10",
+    "cluster_epoch": 1
+  }
+}
+~~~
+
+En el contrato actual, `primary_center_ip` significa **IP preferida**, no autoridad. `server_control_ip` se mantiene como alias heredado para clientes anteriores. El cliente nuevo guarda `primary_center_ip` y `secondary_center_ip` en `%APPDATA%\\DesktopKiosk\\settings.ini` e ignora `cluster_epoch` para la autorización de escritura.
+
+Para login y registro, el kiosco no vuelve a enviar un POST completo al Centro alternativo si perdió la respuesta después de transmitirlo: el primer Centro podría haber guardado el registro. El kiosco indica que el resultado no se confirmó y debe revisarse antes de reintentar manualmente. Los GET de catálogos y los heartbeats sí pueden continuar en el alternativo al ser operaciones repetibles. La guía completa de comportamiento está en el README y en la referencia REST de DesktopKiosk.
+
 ### Olvidar el centro emparejado y sustituir la PC
 
 Cuando el otro centro no responde, aparece **Olvidar centro emparejado**. Al confirmar:
@@ -120,7 +146,7 @@ No hay promoción manual ni failover automático: ambos centros son escritores a
 }
 ```
 
-El campo `data.usuario` (o `data.identificador`) debe contener el correo electrónico del usuario; para alumnos internos también se permite el expediente como identificador alternativo. El servidor busca primero por email en todas las categorías de usuario, sin distinguir mayúsculas y minúsculas, y después por expediente. Los nombres no son identificadores de acceso. Si no existe, responde HTTP 401. Si existe, responde HTTP 200 con `unlocked: true`.
+El campo `data.usuario` (o `data.identificador`) puede contener el correo electrónico, el expediente de un alumno interno o el número de empleado de un docente/administrativo. El servidor busca primero por email en todas las categorías de usuario, sin distinguir mayúsculas y minúsculas, y después por expediente o número de empleado. Los nombres no son identificadores de acceso. Si no existe, responde HTTP 401. Si existe, responde HTTP 200 con `unlocked: true`.
 
 **Limitación importante:** los payloads de registro de esta especificación no contienen contraseña y SQLite no almacena credenciales. Actualmente la ruta comprueba que el usuario esté registrado y exige que el campo `contrasena` esté presente, pero no verifica que su valor sea correcto. Para utilizar el endpoint como autenticación segura, se necesita definir cómo registrar/verificar credenciales y almacenar hashes de contraseña. La contraseña nunca se incluye en logs.
 
@@ -149,6 +175,26 @@ El campo `data.usuario` (o `data.identificador`) debe contener el correo electr�
 El Centro publica las opciones administrables que utilizan los formularios de DesktopKiosk. La respuesta contiene `user_types` (cada tipo incluye `name` y `requires_university`) y `universities`. La opción **Administrar tipos y universidades**, dentro de Usuarios Externos Registrados, permite agregar, renombrar y eliminar ambos catálogos. Los cambios se guardan en la base SQLite de AppData; los kioscos consultan la API y reciben el catálogo vigente al abrir el formulario.
 
 La bandera `requires_university` determina si el formulario debe pedir una universidad para ese tipo. No se permite eliminar tipos o universidades que todavía estén asociados a usuarios o al historial. Renombrar una opción actualiza los registros relacionados.
+
+## Registro de personal — `POST /api/v1/users/register/personal`
+
+Registra docentes y administrativos con un número de empleado institucional:
+
+~~~json
+{
+  "action": "registro_personal",
+  "data": {
+    "nombres": "Ejemplo",
+    "apellidos": "Prueba",
+    "email": "docente@example.com",
+    "tipo-personal": "Docente",
+    "facultad-personal": "Facultad de Ingeniería",
+    "numero-empleado": "123456"
+  }
+}
+~~~
+
+Los campos de nombre, apellidos, correo, tipo de personal, facultad y número de empleado son obligatorios. El número de empleado solo admite dígitos y es único; también se comprueba que no coincida con el expediente de un alumno. El correo debe tener formato válido y ser único entre todas las categorías de usuario. Los tipos aceptados son **Docente** y **Administrativo**. Los duplicados responden HTTP 409; un registro válido responde HTTP 201.
 
 ## Registro externo — `POST /api/v1/users/register/externo`
 
