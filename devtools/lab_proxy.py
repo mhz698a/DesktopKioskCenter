@@ -15,8 +15,9 @@ class _ProxyServer(ThreadingHTTPServer):
 class LabProxy:
     """Reenvía las solicitudes de la réplica al principal o devuelve HTTP 503."""
 
-    def __init__(self, port: int, upstream_host: str, upstream_port: int):
+    def __init__(self, port: int, upstream_host: str, upstream_port: int, bind_host: str = "127.0.0.1"):
         self.port = int(port)
+        self.bind_host = str(bind_host)
         self.upstream_host = str(upstream_host)
         self.upstream_port = int(upstream_port)
         self.enabled = True
@@ -78,7 +79,7 @@ class LabProxy:
             do_DELETE = _forward
             do_PATCH = _forward
 
-        self._server = _ProxyServer(("127.0.0.1", self.port), Handler)
+        self._server = _ProxyServer((self.bind_host, self.port), Handler)
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name="DesktopKioskCenter-LabProxy",

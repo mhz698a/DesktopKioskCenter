@@ -1,6 +1,7 @@
 """Gestión de dos instancias aisladas de DesktopKioskCenter para DevTools."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
@@ -22,6 +23,26 @@ from .lab_proxy import LabProxy
 APP_NAME = "DesktopKioskCenter"
 LAB_FOLDER = "DevLab"
 PROFILE_NAMES = {1: "PC1", 2: "PC2"}
+LAB_CENTER_PORT = 7085
+LAB_SERVICE_IPS = {1: "127.0.0.2", 2: "127.0.0.3"}
+DEFAULT_CENTER_IPS = {1: "127.0.0.10", 2: "127.0.0.11"}
+
+
+def validate_lab_ip(value: str) -> str:
+    """Accepts only distinct loopback addresses reserved for the isolated lab."""
+    try:
+        address = ipaddress.IPv4Address(str(value or "").strip())
+    except ipaddress.AddressValueError as exc:
+        raise ValueError("Introduce una dirección IPv4 válida para el laboratorio.") from exc
+    normalized = str(address)
+    if not address.is_loopback:
+        raise ValueError(
+            "DevTools solo acepta direcciones de loopback 127.0.0.0/8. "
+            "No se permite apuntar a centros reales de la red."
+        )
+    if normalized in set(LAB_SERVICE_IPS.values()):
+        raise ValueError("Esa IP está reservada para el servicio interno del laboratorio.")
+    return normalized
 
 
 def _user_data_root() -> Path:
@@ -159,13 +180,16 @@ class LabManager:
         self.lab_root = get_lab_root()
         self.session_dir: Path | None = None
         self.profiles: dict[int, Path] = {}
-        self.ports: dict[int, int] = {}
+        self.ports: dict[int, int] = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
+        self.center_ips: dict[int, str] = dict(DEFAULT_CENTER_IPS)
         self.processes: dict[int, subprocess.Popen | None] = {1: None, 2: None}
         self._log_handles: dict[int, Any] = {}
-        self.proxy_port: int | None = None
+        self.proxies: dict[int, LabProxy] = {}
         self.proxy: LabProxy | None = None
+        self.proxy_port: int | None = LAB_CENTER_PORT
         self.active_primary_index: int | None = None
         self.isolated_primary_index: int | None = None
+        self.pairing_code = ""
 
     def _create_session(self) -> None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -228,8 +252,8 @@ class LabManager:
             "DESKTOPKIOSKCENTER_DEVTOOLS": "1",
             "DESKTOPKIOSKCENTER_DEVTOOLS_DATA_DIR": str(profile),
             "DESKTOPKIOSKCENTER_LAB_LABEL": f"PC{index}",
-            "DESKTOPKIOSKCENTER_API_HOST": "127.0.0.1",
-            "DESKTOPKIOSKCENTER_API_PORT": str(port),
+            "DESKTOPKIOSKCENTER_API_HOST": LAB_SERVICE_IPS[index],
+            "DESKTOPKIOSKCENTER_API_PORT": str(LAB_CENTER_PORT),
             "PYTHONUNBUFFERED": "1",
         })
         project_root = Path(__file__).resolve().parents[1]
@@ -268,7 +292,7 @@ class LabManager:
 
     def _wait_for_api(self, index: int, timeout: float = 18.0) -> None:
         deadline = time.monotonic() + timeout
-        url = f"http://127.0.0.1:{self.ports[index]}/ping"
+        url = f"http://{LAB_SERVICE_IPS[index]}:{LAB_CENTER_PORT}/ping"
         while time.monotonic() < deadline:
             process = self.processes.get(index)
             if process is None or process.poll() is not None:
@@ -287,114 +311,246 @@ class LabManager:
                 time.sleep(0.2)
         raise TimeoutError(f"PC{index} no abrió el servicio HTTP en el tiempo esperado.")
 
-    def _start_proxy(self) -> None:
-        if self.active_primary_index is None:
-            raise RuntimeError("No se ha determinado el centro principal del escenario.")
-        active_port = self.ports[self.active_primary_index]
-        self.proxy_port = find_free_port(set(self.ports.values()))
-        self.proxy = LabProxy(self.proxy_port, "127.0.0.1", active_port)
+    def set_center_ips(self, pc1_ip: str, pc2_ip: str) -> None:
+        if any(self.is_running(index) for index in (1, 2)):
+            raise RuntimeError("Detén los centros antes de cambiar las IP del escenario.")
+        first = validate_lab_ip(pc1_ip)
+        second = validate_lab_ip(pc2_ip)
+        if first == second:
+            raise ValueError("PC1 y PC2 deben tener direcciones IP distintas.")
+        self.center_ips = {1: first, 2: second}
+
+    def center_url(self, index: int) -> str:
+        if index not in (1, 2):
+            raise ValueError("Índice de centro no válido.")
+        return f"http://{self.center_ips[index]}:{LAB_CENTER_PORT}"
+
+    def _start_proxies(self) -> None:
+        for index in (1, 2):
+            proxy = LabProxy(
+                LAB_CENTER_PORT,
+                LAB_SERVICE_IPS[index],
+                LAB_CENTER_PORT,
+                bind_host=self.center_ips[index],
+            )
+            self.proxies[index] = proxy
+        self.proxy = self.proxies.get(self.active_primary_index or 1)
+        self.proxy_port = LAB_CENTER_PORT
 
     @property
     def proxy_url(self) -> str:
-        if self.proxy_port is None:
-            raise RuntimeError("El proxy del laboratorio no está iniciado.")
-        return f"http://127.0.0.1:{self.proxy_port}"
+        if not self.proxies:
+            raise RuntimeError("Los proxies del laboratorio no están iniciados.")
+        return self.center_url(self.active_primary_index or 1)
 
-    def start_lab(self) -> str:
-        """Inicia dos procesos aislados y empareja la réplica mediante HTTP real."""
+    def check_center_ips(self, pc1_ip: str | None = None, pc2_ip: str | None = None) -> dict[str, Any]:
+        """Checks both user-entered lab IPs through their own isolated HTTP proxies."""
+        first = validate_lab_ip(pc1_ip or self.center_ips[1])
+        second = validate_lab_ip(pc2_ip or self.center_ips[2])
+        if first == second:
+            raise ValueError("PC1 y PC2 deben tener direcciones IP distintas.")
+        results = {}
+        for index, address in ((1, first), (2, second)):
+            try:
+                payload = http_json(f"http://{address}:{LAB_CENTER_PORT}/ping", timeout=1.5)
+                if payload.get("status") != "ok":
+                    raise RuntimeError("El endpoint no confirmó DesktopKioskCenter.")
+                results[f"pc{index}"] = {"ip": address, "reachable": True}
+            except Exception as exc:
+                results[f"pc{index}"] = {"ip": address, "reachable": False, "error": str(exc)}
+        if not all(item["reachable"] for item in results.values()):
+            failed = ", ".join(
+                f"{key.upper()} ({value['ip']})" for key, value in results.items()
+                if not value["reachable"]
+            )
+            raise RuntimeError(f"No se detectaron los centros indicados: {failed}. Revisa IP y estado del proceso.")
+        return results
+
+    def pair_centers(
+        self,
+        pc1_ip: str,
+        pc2_ip: str,
+        pairing_code: str,
+    ) -> dict[str, Any]:
+        """Pairs the isolated PC2 profile to PC1 through the production PIN/API flow."""
+        if not self.proxies or not all(self.is_running(index) for index in (1, 2)):
+            raise RuntimeError("Inicia ambos centros antes de probar el emparejamiento.")
+        first = validate_lab_ip(pc1_ip)
+        second = validate_lab_ip(pc2_ip)
+        if first != self.center_ips[1] or second != self.center_ips[2]:
+            raise ValueError("Las IP introducidas no corresponden a las IP con las que se inició el laboratorio.")
+        if first == second:
+            raise ValueError("PC1 y PC2 deben tener direcciones IP distintas.")
+
+        primary_index = self.active_primary_index or 1
+        joining_index = 2 if primary_index == 1 else 1
+        primary_ip = self.center_ips[primary_index]
+        joining_ip = self.center_ips[joining_index]
+        primary_config = self._read_config(primary_index)
+        joining_config = self._read_config(joining_index)
+        if primary_config.get("role") != "primary":
+            raise RuntimeError("El centro que entrega el PIN no está configurado como centro inicial.")
+        if primary_config.get("peer_node_id"):
+            raise RuntimeError("Este centro ya tiene un equipo emparejado. Olvídalo antes de sustituirlo.")
+        if joining_config.get("role") != "standalone":
+            raise RuntimeError("El equipo nuevo no está limpio para emparejarse. Usa «Preparar PC nueva».")
+
+        from sync_engine import check_primary_reachable, join_primary
+
+        primary_url = check_primary_reachable(f"http://{primary_ip}:{LAB_CENTER_PORT}")
+        result = join_primary(
+            primary_url,
+            pairing_code,
+            path=self._config_path(joining_index),
+            advertised_url=f"http://{joining_ip}:{LAB_CENTER_PORT}",
+            preflight_checked=True,
+        )
+        saved_primary = self._read_config(primary_index)
+        saved_joining = self._read_config(joining_index)
+        if saved_primary.get("peer_node_id") != saved_joining.get("node_id"):
+            raise RuntimeError("El servidor aceptó el PIN, pero no confirmó la identidad de PC2.")
+        if saved_joining.get("primary_node_id") != saved_primary.get("node_id"):
+            raise RuntimeError("PC2 no guardó la identidad de PC1 después del emparejamiento.")
+        self.pairing_code = ""
+        return {
+            "paired": True,
+            "primary_ip": primary_ip,
+            "joining_ip": joining_ip,
+            "primary_node_id": saved_primary["node_id"],
+            "joining_node_id": saved_joining["node_id"],
+            "cluster_id": result["cluster_id"],
+        }
+
+    def _archive_and_recreate_profile(self, index: int) -> None:
+        old_profile = validate_lab_profile_path(self.profiles[index], self.lab_root)
+        if self.is_running(index):
+            self._stop_process(index)
+        archived = old_profile.with_name(
+            f"{old_profile.name}-retirado-{uuid.uuid4().hex[:6]}"
+        )
+        old_profile.rename(archived)
+        new_profile = validate_lab_profile_path(old_profile, self.lab_root)
+        new_profile.mkdir(parents=True, exist_ok=True)
+        self.profiles[index] = new_profile
+        if self.session_dir is not None:
+            metadata_path = self.session_dir / "session.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["profiles"] = {
+                str(key): str(value) for key, value in self.profiles.items()
+            }
+            metadata_path.write_text(
+                json.dumps(metadata, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+    def forget_center_and_prepare_replacement(self) -> dict[str, Any]:
+        """Revokes PC2, keeps PC1 data and creates a fresh isolated PC2 profile."""
+        if not self.proxies or self.active_primary_index is None:
+            raise RuntimeError("Inicia el laboratorio antes de olvidar un centro.")
+        primary_index = self.active_primary_index
+        replacement_index = 2 if primary_index == 1 else 1
+        primary_config = self._read_config(primary_index)
+        if not primary_config.get("peer_node_id"):
+            raise RuntimeError("No hay un centro emparejado que se pueda olvidar.")
+        old_node_id = self._read_config(replacement_index).get("node_id", "")
+
+        self._stop_process(1)
+        self._stop_process(2)
+        from database import Database
+        from sync_engine import forget_paired_center
+
+        database = Database(
+            db_path=self._database_path(primary_index),
+            legacy_dir=self.profiles[primary_index],
+            sync_config_path=self._config_path(primary_index),
+        )
+        pairing = forget_paired_center(
+            database,
+            path=self._config_path(primary_index),
+        )
+        self._archive_and_recreate_profile(replacement_index)
+
+        for index in (1, 2):
+            self._start_process(index)
+        for index in (1, 2):
+            self._wait_for_api(index)
+        self.pairing_code = pairing["pairing_code"]
+        return {
+            "forgotten_node_id": old_node_id,
+            "pairing_code": self.pairing_code,
+            "replacement_node_id": self._read_config(replacement_index)["node_id"],
+            "replacement_ready": True,
+        }
+
+    def start_lab(self, pc1_ip: str = "127.0.0.10", pc2_ip: str = "127.0.0.11") -> str:
+        """Starts two isolated centres without pairing; pairing is an explicit DevTools action."""
         self.stop_all()
+        self.set_center_ips(pc1_ip, pc2_ip)
         self._ensure_session()
 
-        from sync_engine import configure_primary, join_primary
+        from sync_engine import configure_primary
 
         config_paths = {index: self._config_path(index) for index in (1, 2)}
         configs = {index: self._read_config(index) for index in (1, 2)}
-        primary_indices = [i for i, config in configs.items() if config.get("role") == "primary"]
-        pairing_code = ""
+        primary_indices = [
+            index for index, config in configs.items()
+            if config.get("role") == "primary"
+        ]
+        if len(primary_indices) > 1:
+            raise RuntimeError("El laboratorio contiene dos centros iniciales. No se iniciará para evitar una configuración ambigua.")
 
         if not primary_indices:
             if any(config.get("role") == "replica" for config in configs.values()):
-                raise RuntimeError("El escenario tiene una réplica pero no tiene un centro principal.")
+                raise RuntimeError("Existe un centro emparejado, pero no se encuentra el centro que entrega el PIN.")
             primary_index = 1
-            replica_index = 2
             pairing = configure_primary(config_paths[primary_index])
-            pairing_code = pairing["pairing_code"]
-            configs[primary_index] = self._read_config(primary_index)
-        elif len(primary_indices) == 1:
-            primary_index = primary_indices[0]
-            replica_index = 2 if primary_index == 1 else 1
-            secondary = configs[replica_index]
-            if secondary.get("role") == "standalone":
-                pairing = configure_primary(config_paths[primary_index])
-                pairing_code = pairing["pairing_code"]
-                configs[primary_index] = self._read_config(primary_index)
-            elif secondary.get("role") == "replica":
-                primary = configs[primary_index]
-                if secondary.get("cluster_id") != primary.get("cluster_id"):
-                    raise RuntimeError("Los perfiles pertenecen a grupos diferentes; no se emparejarán automáticamente.")
-                if secondary.get("primary_node_id") != primary.get("node_id"):
-                    raise RuntimeError("La réplica no reconoce al principal guardado en este perfil.")
-                if primary.get("peer_node_id") != secondary.get("node_id"):
-                    raise RuntimeError("La identidad de la réplica no coincide con la registrada por el principal.")
-            else:
-                raise RuntimeError("La configuración de roles de ambos perfiles no es válida.")
+            self.pairing_code = pairing["pairing_code"]
         else:
-            first, second = configs[1], configs[2]
-            if first.get("cluster_id") != second.get("cluster_id"):
-                raise RuntimeError("Hay dos principales de grupos distintos. Se detuvo el laboratorio por seguridad.")
-            epochs = {1: int(first.get("epoch", 1)), 2: int(second.get("epoch", 1))}
-            if epochs[1] == epochs[2]:
-                raise RuntimeError(
-                    "Ambos perfiles se declaran principales con la misma generación. "
-                    "No se iniciará ninguno para evitar split-brain."
-                )
-            primary_index = max(epochs, key=epochs.get)
-            replica_index = 2 if primary_index == 1 else 1
-            if configs[primary_index].get("peer_node_id") != configs[replica_index].get("node_id"):
-                raise RuntimeError("La autoridad de mayor generación no reconoce al otro perfil.")
-            self.isolated_primary_index = replica_index
+            primary_index = primary_indices[0]
+
+        joining_index = 2 if primary_index == 1 else 1
+        primary_config = self._read_config(primary_index)
+        joining_config = self._read_config(joining_index)
+        if joining_config.get("role") == "standalone":
+            if primary_config.get("peer_node_id"):
+                raise RuntimeError("El centro inicial conserva otra identidad emparejada. Usa «Olvidar centro y preparar PC nueva».")
+            pairing_code = str(primary_config.get("pairing_code") or "")
+            expires_at = float(primary_config.get("pairing_expires_at") or 0)
+            if not pairing_code or expires_at <= time.time():
+                pairing = configure_primary(config_paths[primary_index])
+                self.pairing_code = pairing["pairing_code"]
+            else:
+                self.pairing_code = pairing_code
+        elif joining_config.get("role") == "replica":
+            if joining_config.get("cluster_id") != primary_config.get("cluster_id"):
+                raise RuntimeError("Los perfiles pertenecen a grupos diferentes; no se iniciarán juntos.")
+            if joining_config.get("primary_node_id") != primary_config.get("node_id"):
+                raise RuntimeError("El centro emparejado no reconoce la identidad del centro inicial.")
+            if primary_config.get("peer_node_id") != joining_config.get("node_id"):
+                raise RuntimeError("La identidad del equipo emparejado no coincide en ambos perfiles.")
+            self.pairing_code = ""
+        else:
+            raise RuntimeError("La configuración del segundo centro no permite emparejarlo.")
 
         self.active_primary_index = primary_index
-        self.ports = {}
-        for index in (1, 2):
-            self.ports[index] = find_free_port(set(self.ports.values()))
-        self._start_proxy()
+        self.isolated_primary_index = None
+        self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
+        self._start_proxies()
 
-        active_config = self._read_config(primary_index)
-        secondary_config = self._read_config(replica_index)
-        secondary_role = secondary_config.get("role")
-        launch_indices = [primary_index]
-        if secondary_role in {"replica", "standalone"}:
-            launch_indices.append(replica_index)
-        elif secondary_role == "primary":
-            # The previous authority remains isolated until explicit reintegration.
-            pass
-        else:
-            raise RuntimeError("El segundo perfil tiene un rol no reconocido.")
-
-        if secondary_role == "replica":
-            secondary_config["primary_url"] = self.proxy_url
-            self._write_config(replica_index, secondary_config)
+        # Each simulated centre has its own loopback IP and the production port.
+        # The front proxies are the only addresses stored as peer URLs, so a
+        # network cut can be applied in both directions.
+        if primary_config.get("peer_node_id"):
+            primary_config["peer_url"] = self.center_url(joining_index)
+            self._write_config(primary_index, primary_config)
+            joining_config["primary_url"] = self.center_url(primary_index)
+            self._write_config(joining_index, joining_config)
 
         try:
-            for index in launch_indices:
+            for index in (1, 2):
                 self._start_process(index)
-            for index in launch_indices:
+            for index in (1, 2):
                 self._wait_for_api(index)
-
-            if pairing_code:
-                join_primary(
-                    self.proxy_url,
-                    pairing_code,
-                    path=config_paths[replica_index],
-                    advertised_url=f"http://127.0.0.1:{self.ports[replica_index]}",
-                )
-            elif secondary_role == "standalone":
-                raise RuntimeError("No se pudo preparar el código de emparejamiento.")
-
-            self.isolated_primary_index = (
-                replica_index if configs[replica_index].get("role") == "primary" else self.isolated_primary_index
-            )
         except Exception:
             self.stop_all()
             raise
@@ -404,19 +560,21 @@ class LabManager:
     def stop_all(self) -> None:
         for index in (1, 2):
             self._stop_process(index)
-        if self.proxy is not None:
-            self.proxy.stop()
-            self.proxy = None
+        for proxy in list(self.proxies.values()):
+            proxy.stop()
+        self.proxies.clear()
+        self.proxy = None
         self.proxy_port = None
 
     def set_network_enabled(self, enabled: bool) -> None:
-        if self.proxy is None:
+        if not self.proxies:
             raise RuntimeError("Primero inicia el escenario.")
-        self.proxy.set_enabled(enabled)
+        for proxy in self.proxies.values():
+            proxy.set_enabled(enabled)
 
     @property
     def network_enabled(self) -> bool:
-        return bool(self.proxy and self.proxy.enabled)
+        return bool(self.proxies) and all(proxy.enabled for proxy in self.proxies.values())
 
     def is_running(self, index: int) -> bool:
         process = self.processes.get(index)
@@ -428,35 +586,21 @@ class LabManager:
         self._stop_process(index)
 
     def start_node(self, index: int) -> None:
-        if index not in (1, 2) or index not in self.profiles or self.proxy is None:
+        if index not in (1, 2) or index not in self.profiles or not self.proxies:
             raise RuntimeError("Primero inicia el escenario completo.")
-        if index == self.isolated_primary_index:
-            raise RuntimeError(
-                "El antiguo principal debe permanecer aislado hasta completar su reintegración."
-            )
         if self.is_running(index):
             return
-        role = self._read_config(index).get("role")
-        if role == "primary" and index != self.active_primary_index:
-            raise RuntimeError(
-                "Este perfil conserva una autoridad anterior. Usa la acción de reintegración."
-            )
-        if role == "replica" and self.active_primary_index is None:
-            raise RuntimeError("No hay un centro principal activo para iniciar la réplica.")
         self._start_process(index)
         self._wait_for_api(index)
 
     def restart_node(self, index: int) -> None:
-        if index == self.isolated_primary_index:
-            raise RuntimeError(
-                "No se puede reiniciar el antiguo principal antes de reintegrarlo."
-            )
-        if not self.is_running(index):
-            self.start_node(index)
-            return
+        if index not in (1, 2) or index not in self.profiles:
+            raise ValueError("Selecciona un nodo del escenario activo.")
+        if not self.proxies:
+            raise RuntimeError("Primero inicia el escenario completo.")
         self._stop_process(index)
-        self.start_node(index)
-
+        self._start_process(index)
+        self._wait_for_api(index)
 
     def node_status(self, index: int) -> dict[str, Any]:
         if index not in self.profiles:
@@ -474,7 +618,7 @@ class LabManager:
         if data["running"]:
             try:
                 data["api"] = http_json(
-                    f"http://127.0.0.1:{self.ports[index]}/api/v1/sync/status",
+                    f"http://{LAB_SERVICE_IPS[index]}:{LAB_CENTER_PORT}/api/v1/sync/status",
                     timeout=0.35,
                 )
             except (OSError, ValueError, urllib.error.URLError) as exc:
@@ -512,109 +656,113 @@ class LabManager:
             "removed_logins": int(removed_logins),
         }
 
-    def verify_registration_with_replica_offline(self) -> dict[str, Any]:
-        """Registra un alumno en el principal con PC2 detenida y verifica su réplica al volver."""
-        primary_index = self.active_primary_index
-        if primary_index is None or self.proxy is None or not self.network_enabled:
-            raise RuntimeError("Inicia el escenario y restablece la red antes de probar el registro.")
-        replica_index = 2 if primary_index == 1 else 1
-        replica_config = self._read_config(replica_index)
-        if replica_config.get("role") != "replica":
-            raise RuntimeError("El otro centro no está configurado como réplica del principal activo.")
-        if not self.is_running(primary_index):
-            raise RuntimeError("El centro principal debe estar ejecutándose.")
+    def verify_bidirectional_offline(self) -> dict[str, Any]:
+        """Writes once at each centre while the other process is stopped, then verifies convergence."""
+        if not self.proxies or not self.network_enabled:
+            raise RuntimeError("Inicia el escenario y restablece el enlace antes de la prueba.")
+        configs = {index: self._read_config(index) for index in (1, 2)}
+        if not all(config.get("role") in {"primary", "replica"} for config in configs.values()):
+            raise RuntimeError("Empareja PC1 y PC2 antes de probar la escritura sin conexión.")
 
-        token = uuid.uuid4().hex
-        email = f"devtools.offline.{token}@example.invalid"
-        expediente = str(1_000_000_000 + (uuid.uuid4().int % 8_999_999_999))
-        payload = {
-            "action": "registro_alumno",
-            "data": {
-                "nombres": "Prueba DevTools",
-                "apellidos": "Respaldo Apagado",
-                "email": email,
-                "facultad": "Facultad de Informática",
-                "expediente": expediente,
-            },
-        }
+        verified = []
+        for source_index in (1, 2):
+            peer_index = 2 if source_index == 1 else 1
+            if not self.is_running(source_index):
+                self.start_node(source_index)
+            if not self.is_running(peer_index):
+                self.start_node(peer_index)
 
-        # Detén la réplica antes del POST. La escritura debe confirmarse en el
-        # principal y quedar en su outbox sin esperar ningún ACK del otro nodo.
-        self._stop_process(replica_index)
-        try:
-            status, result = http_post_json(
-                f"http://127.0.0.1:{self.ports[primary_index]}/api/v1/users/register/alumno",
-                payload,
-                timeout=10.0,
-            )
-            if status != 201 or result.get("unlocked") is not True:
-                raise RuntimeError(
-                    result.get("message")
-                    or f"El principal rechazó el registro mientras la réplica estaba apagada (HTTP {status})."
+            token = uuid.uuid4().hex
+            email = f"devtools.offline.pc{source_index}.{token}@example.invalid"
+            expediente = str(1_000_000_000 + (uuid.uuid4().int % 8_999_999_999))
+            payload = {
+                "action": "registro_alumno",
+                "data": {
+                    "nombres": f"Prueba DevTools PC{source_index}",
+                    "apellidos": "Centro Sin Conexion",
+                    "email": email,
+                    "facultad": "Facultad de Informática",
+                    "expediente": expediente,
+                },
+            }
+
+            self._stop_process(peer_index)
+            try:
+                status, result = http_post_json(
+                    f"http://{LAB_SERVICE_IPS[source_index]}:{LAB_CENTER_PORT}/api/v1/users/register/alumno",
+                    payload,
+                    timeout=10.0,
                 )
-
-            with sqlite3.connect(str(self._database_path(primary_index)), timeout=3.0) as connection:
-                saved = connection.execute(
-                    "SELECT 1 FROM internal_students WHERE email=? AND expediente=?",
-                    (email, expediente),
-                ).fetchone()
-                if not saved:
+                if status != 201 or result.get("unlocked") is not True:
                     raise RuntimeError(
-                        "El API confirmó el registro, pero el alumno no aparece en SQLite del principal."
+                        result.get("message")
+                        or f"PC{source_index} no confirmó el registro mientras PC{peer_index} estaba apagada (HTTP {status})."
                     )
-                pending = connection.execute(
-                    "SELECT COUNT(*) FROM sync_outbox"
-                ).fetchone()[0]
-            if int(pending) <= 0:
-                raise RuntimeError(
-                    "El alumno quedó en el principal, pero no existe ningún evento pendiente de replicación."
-                )
-        finally:
-            # Reanuda PC2 incluso cuando el POST o la comprobación local fallan.
-            if not self.is_running(replica_index):
-                self.start_node(replica_index)
-
-        deadline = time.monotonic() + 35.0
-        while time.monotonic() < deadline:
-            primary_state = self.node_status(primary_index)
-            replica_state = self.node_status(replica_index)
-            primary_api = primary_state.get("api") or {}
-            replica_api = replica_state.get("api") or {}
-            comparison = self.table_comparison()
-            identical = bool(comparison) and all(item["equal"] for item in comparison)
-            fully_acknowledged = (
-                identical
-                and bool(primary_api.get("peer_online"))
-                and bool(replica_api.get("peer_online"))
-                and bool(replica_api.get("bootstrap_complete"))
-                and int(primary_api.get("outbox_events", 1)) == 0
-                and int(replica_api.get("outbox_events", 1)) == 0
-                and int(primary_api.get("sync_conflicts", 1)) == 0
-                and int(replica_api.get("sync_conflicts", 1)) == 0
-                and int(replica_api.get("last_applied_sequence", -1))
-                    == int(primary_api.get("latest_local_sequence", -2))
-                and not primary_api.get("last_error")
-                and not replica_api.get("last_error")
-            )
-            if fully_acknowledged:
-                with sqlite3.connect(str(self._database_path(replica_index)), timeout=3.0) as connection:
-                    replicated = connection.execute(
+                with sqlite3.connect(str(self._database_path(source_index)), timeout=3.0) as connection:
+                    saved = connection.execute(
                         "SELECT 1 FROM internal_students WHERE email=? AND expediente=?",
                         (email, expediente),
                     ).fetchone()
-                if replicated:
-                    return {
-                        "offline_registration": True,
-                        "email": email,
-                        "expediente": expediente,
-                        "replicated": True,
-                    }
-            time.sleep(0.5)
+                    pending = connection.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0]
+                if not saved or int(pending) <= 0:
+                    raise RuntimeError(
+                        f"El registro de PC{source_index} no quedó confirmado localmente con un evento pendiente."
+                    )
+            finally:
+                if not self.is_running(peer_index):
+                    self.start_node(peer_index)
 
-        raise TimeoutError(
-            "PC2 volvió a conectarse, pero no confirmó la recepción del alumno y la igualdad de las tablas "
-            "en 35 segundos. Consulta el estado y los logs de ambos perfiles."
-        )
+            deadline = time.monotonic() + 45.0
+            replicated = False
+            while time.monotonic() < deadline:
+                first_api = (self.node_status(1).get("api") or {})
+                second_api = (self.node_status(2).get("api") or {})
+                comparison = self.table_comparison()
+                identical = bool(comparison) and all(item["equal"] for item in comparison)
+                cursors_match = (
+                    int(first_api.get("last_applied_sequence", -1))
+                        == int(second_api.get("latest_local_sequence", -2))
+                    and int(second_api.get("last_applied_sequence", -1))
+                        == int(first_api.get("latest_local_sequence", -2))
+                )
+                replicated = (
+                    identical
+                    and bool(first_api.get("peer_online"))
+                    and bool(second_api.get("peer_online"))
+                    and bool(first_api.get("bootstrap_complete"))
+                    and bool(second_api.get("bootstrap_complete"))
+                    and int(first_api.get("outbox_events", 1)) == 0
+                    and int(second_api.get("outbox_events", 1)) == 0
+                    and int(first_api.get("sync_conflicts", 1)) == 0
+                    and int(second_api.get("sync_conflicts", 1)) == 0
+                    and cursors_match
+                    and not first_api.get("last_error")
+                    and not second_api.get("last_error")
+                )
+                if replicated:
+                    with sqlite3.connect(str(self._database_path(peer_index)), timeout=3.0) as connection:
+                        received = connection.execute(
+                            "SELECT 1 FROM internal_students WHERE email=? AND expediente=?",
+                            (email, expediente),
+                        ).fetchone()
+                    if received:
+                        break
+                time.sleep(0.5)
+
+            if not replicated:
+                raise TimeoutError(
+                    f"PC{peer_index} volvió, pero no confirmó el registro local de PC{source_index} "
+                    "y la convergencia bidireccional dentro de 45 segundos."
+                )
+            verified.append({
+                "source": source_index,
+                "offline_peer": peer_index,
+                "email": email,
+                "expediente": expediente,
+                "replicated": True,
+            })
+
+        return {"offline_bidirectional": True, "checks": verified}
 
     def promote_replica(self) -> dict[str, Any]:
         """Aísla el principal, espera la ventana de desconexión y usa la promoción real."""
@@ -699,6 +847,22 @@ class LabManager:
         return result
 
     def reset_session(self) -> None:
+        self.stop_all()
+        if self.session_dir is None:
+            return
+        session = self.session_dir.resolve()
+        validate_lab_profile_path(session / "PC1", self.lab_root)
+        if session.parent != self.lab_root.resolve() or not session.name.startswith("Session-"):
+            raise ValueError("La ruta de sesión no supera la validación de seguridad.")
+        shutil.rmtree(session)
+        self.session_dir = None
+        self.profiles = {}
+        self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
+        self.active_primary_index = None
+        self.isolated_primary_index = None
+        self.pairing_code = ""
+
+   def reset_session(self) -> None:
         self.stop_all()
         if self.session_dir is None:
             return
