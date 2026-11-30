@@ -69,8 +69,8 @@ class SyncSettingsDialog(QDialog):
 
         layout = QVBoxLayout(self)
         intro = QLabel(
-            "Consulta el estado del centro principal y del centro de respaldo. "
-            "Las acciones de recuperación aparecerán únicamente cuando sean necesarias."
+            "Consulta el estado de los dos centros activos. Cada equipo guarda sus datos "
+            "localmente y sincroniza los cambios cuando el otro centro está disponible."
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -322,8 +322,8 @@ class SyncSettingsDialog(QDialog):
 
     def setup_center(self):
         choices = [
-            "Este equipo será el centro principal",
-            "Vincular este equipo a un centro principal existente",
+            "Este equipo iniciará el emparejamiento",
+            "Vincular este equipo con un centro existente",
         ]
         choice, accepted = QInputDialog.getItem(
             self,
@@ -358,15 +358,16 @@ class SyncSettingsDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Acción no disponible",
-                "Un centro de respaldo solo puede asumir la operación mediante el procedimiento "
-                "de recuperación.",
+                "Este equipo ya está vinculado a otro centro. Para sustituirlo, usa "
+                "«Olvidar centro emparejado» cuando el otro equipo no responda.",
             )
             return
         if config.get("role") == "primary" and config.get("peer_node_id"):
             QMessageBox.warning(
                 self,
                 "Centro ya vinculado",
-                "Este grupo ya tiene un centro de respaldo. No es necesario generar otro código.",
+                "Este centro ya tiene un equipo vinculado. Si el equipo dejó de estar disponible, "
+                "usa «Olvidar centro emparejado» para preparar otro vínculo.",
             )
             return
         if (
@@ -392,9 +393,9 @@ class SyncSettingsDialog(QDialog):
 
         QMessageBox.information(
             self,
-            "Centro principal configurado",
-            "Esta computadora es el centro principal. En la otra computadora selecciona "
-            "la opción para vincularla a un centro principal existente e introduce:\n\n"
+            "Centro listo para emparejar",
+            "Este equipo quedó preparado para vincular otra PC. En la otra computadora "
+            "selecciona «Vincular este equipo con un centro existente» e introduce:\n\n"
             f"Dirección IP: {local_ip}\n"
             f"Código de vinculación: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\n\n"
             "El código vence en cinco minutos y solo puede utilizarse una vez.",
@@ -412,8 +413,8 @@ class SyncSettingsDialog(QDialog):
             return
 
         primary_ip, ok = self._get_text(
-            "Vincular centro de respaldo",
-            "Introduce únicamente la dirección IP del centro principal:",
+            "Vincular con un centro existente",
+            "Introduce únicamente la dirección IP del centro al que se conectará:",
             "192.168.1.10",
         )
         if not ok or not primary_ip.strip():
@@ -442,7 +443,7 @@ class SyncSettingsDialog(QDialog):
         except Exception as exc:
             QMessageBox.critical(
                 self,
-                "El centro principal no está disponible",
+                "El centro indicado no está disponible",
                 f"No se pudo contactar con {primary_ip} en el puerto fijo {CENTER_PORT}.\n\n"
                 f"{exc}\n\nComprueba que DesktopKioskCenter esté abierto y que "
                 "el Firewall de Windows permita el servicio en la red local.",
@@ -451,7 +452,7 @@ class SyncSettingsDialog(QDialog):
 
         pairing_code, ok = self._get_text(
             "Código de vinculación",
-            "Introduce el código de seis dígitos que aparece en el centro principal:",
+            "Introduce el PIN de seis dígitos que muestra el otro centro:",
             "",
         )
         if not ok:
