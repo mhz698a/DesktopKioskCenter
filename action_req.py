@@ -67,7 +67,7 @@ class ActionWorker(QRunnable):
 
 
 class ReceiveIPWorker(QRunnable):
-    """Envía la IP del servidor a un equipo Kiosk en segundo plano."""
+    """Envía las direcciones preferida y alternativa a un kiosco en segundo plano."""
 
     def __init__(self, kiosk, base_url, headers, primary_server_ip, secondary_server_ip="", cluster_epoch=0):
         super().__init__()
@@ -101,6 +101,7 @@ class ReceiveIPWorker(QRunnable):
                     "data": {
                         "primary_center_ip": self.primary_server_ip,
                         "secondary_center_ip": self.secondary_server_ip,
+                        "server_control_ip": self.primary_server_ip,
                         "cluster_epoch": self.cluster_epoch,
                     },
                 },
@@ -126,11 +127,10 @@ class ReceiveIPWorker(QRunnable):
                 return
 
             self._emit_success(
-                "IP enviada",
-                f"Se enviaron las direcciones de los centros al equipo «{self.kiosk.name}»: "
-                f"principal {self.primary_server_ip}, secundaria "
-                f"{self.secondary_server_ip or 'no configurada'}, "
-                f"generación {self.cluster_epoch}.",
+                "Direcciones enviadas",
+                f"El equipo «{self.kiosk.name}» guardó las direcciones. "
+                f"Preferida: {self.primary_server_ip}. Alternativa: "
+                f"{self.secondary_server_ip or 'no configurada'}.",
             )
         except requests.RequestException as exc:
             self._emit_error(
@@ -146,7 +146,7 @@ class ReceiveIPWorker(QRunnable):
 
 
 class BulkReceiveIPWorker(QRunnable):
-    """Envía la IP del servidor a todos los equipos con concurrencia limitada."""
+    """Envía las direcciones preferida y alternativa a todos los kioscos."""
 
     def __init__(self, kiosks, headers, primary_server_ip, secondary_server_ip="", max_workers=8, cluster_epoch=0):
         super().__init__()
@@ -168,6 +168,7 @@ class BulkReceiveIPWorker(QRunnable):
                     "data": {
                         "primary_center_ip": self.primary_server_ip,
                         "secondary_center_ip": self.secondary_server_ip,
+                        "server_control_ip": self.primary_server_ip,
                         "cluster_epoch": self.cluster_epoch,
                     },
                 },
