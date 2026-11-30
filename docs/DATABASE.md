@@ -66,7 +66,7 @@ Las pestañas **Alumnos Internos Registrados** y **Usuarios Externos Registrados
 
 ### `managed_kiosks` — Configuración replicable de equipos
 
-Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de presentación de cada DesktopKiosk. La interfaz ya no utiliza `kiosks.json` como fuente activa. Las altas, modificaciones y eliminaciones se escriben en SQLite y quedan dentro del diario de sincronización; la réplica recibe los mismos equipos.
+Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de presentación de cada DesktopKiosk. La interfaz ya no utiliza `kiosks.json` como fuente activa. Las altas, modificaciones y eliminaciones se escriben en SQLite y quedan dentro del diario de sincronización; el otro centro recibe los mismos equipos.
 
 La tabla conserva los datos de configuración y es la fuente activa de la lista de kioscos. El archivo `kiosks.json` se conserva solo como archivo heredado para importación/compatibilidad; no es la fuente de escritura de la interfaz. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
 
@@ -104,7 +104,7 @@ El nuevo equipo se vincula como par y realiza su propio bootstrap. El centro ant
 
 Los dos centros aceptan escrituras durante una desconexión y sincronizan cuando se recupera la comunicación. El estado en línea representa contacto reciente; no confirma que ambas colas estén vacías. Para considerar que están al día deben coincidir las tablas replicadas, no debe haber outbox pendiente ni conflictos sin resolver y ambos cursores deben confirmar el intercambio.
 
-No se utiliza promoción manual de réplica ni un failover hacia una autoridad única. Los roles almacenados identifican la dirección inicial del emparejamiento, no un permiso de escritura. Con solo dos nodos tampoco es posible garantizar consenso durante una partición; cada centro conserva sus escrituras locales y la convergencia se realiza al reconectar.
+No se utiliza promoción de roles ni transferencia de autoridad para permitir que un centro escriba: ambos son escritores activos. Los roles almacenados identifican la dirección inicial del emparejamiento, no un permiso de escritura. DesktopKiosk puede recurrir a la IP alternativa para reconectarse, pero esa selección de dirección no cambia el rol ni la autoridad de ningún centro. Con solo dos nodos tampoco es posible garantizar consenso durante una partición; cada centro conserva sus escrituras locales y la convergencia se realiza al reconectar.
 
 El estado de kioscos se intercambia como información temporal en los mensajes de sincronización. `kiosk_status_codes` es el catálogo compartido de códigos; `kiosk_heartbeats` conserva en cada instalación el último heartbeat observado por equipo.
 
