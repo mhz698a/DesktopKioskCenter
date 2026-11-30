@@ -70,7 +70,7 @@ Las pestañas **Alumnos Internos Registrados** y **Usuarios Externos Registrados
 
 Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de presentación de cada DesktopKiosk. La interfaz ya no utiliza `kiosks.json` como fuente activa. Las altas, modificaciones y eliminaciones se escriben en SQLite y quedan dentro del diario de sincronización; la réplica recibe los mismos equipos.
 
-La tabla conserva los datos de configuración. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
+La tabla conserva los datos de configuración y es la fuente activa de la lista de kioscos. El archivo `kiosks.json` se conserva solo como archivo heredado para importación/compatibilidad; no es la fuente de escritura de la interfaz. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
 
 ### Sincronización bidireccional entre dos centros
 
@@ -110,6 +110,10 @@ No se utiliza promoción manual de réplica ni un failover hacia una autoridad �
 
 El estado de kioscos se intercambia como información temporal en los mensajes de sincronización. `kiosk_status_codes` es el catálogo compartido de códigos; `kiosk_heartbeats` conserva en cada instalación el último heartbeat observado por equipo.
 
+#### Integración de direcciones de los kioscos
+
+La acción **Enviar direcciones de los centros a todas las PCs** distribuye, desde cada instalación, su propia IP como preferida y la IP del centro emparejado como alternativa. Este orden es una preferencia de conexión del cliente; no modifica la autoridad de escritura de los centros ni los roles internos de emparejamiento. El payload incluye `primary_center_ip`, `secondary_center_ip` y el alias heredado `server_control_ip`. La lista de equipos a los que se envía se obtiene de `managed_kiosks`; sus altas, modificaciones y eliminaciones se registran en el diario de sincronización.
+
 ### `kiosk_status_codes` — Catálogo de estados
 
 Es la tabla de referencia de los estados de los equipos. `status_code` es la clave y `label` es la etiqueta que se muestra en la UI. La inicialización siembra los cuatro valores predeterminados con `INSERT OR IGNORE`, por lo que las etiquetas se pueden mantener en SQLite sin hardcodearlas en la interfaz.
@@ -146,7 +150,7 @@ La generación de PDF utiliza `QPdfWriter` y `QPainter` de Qt; no agrega depende
 
 Desde el panel de edición de **Alumnos Internos Registrados** y de **Usuarios Externos Registrados** de tipo **Público en general**, el administrador puede seleccionar un equipo configurado y asignarlo a la persona seleccionada. La petición inicia una sesión real en DesktopKiosk y muestra el nombre de esa persona en el panel flotante de sesión. Solo después de que el kiosco acepte la petición se guarda un acceso en `access_logs` y dos eventos de auditoría en `received_logins`: registro atribuido e inicio de sesión atribuido. Los eventos identifican la asignación como simulación administrativa para distinguirla de un registro/autenticación ejecutado directamente por la persona. El registro original no se vuelve a insertar.
 
-Al borrar todas las PCs configuradas, se vacía `kiosks.json` y se eliminan de `kiosk_heartbeats` únicamente las IP asociadas a esos equipos.
+Al borrar todas las PCs configuradas, se vacía `managed_kiosks` mediante SQLite y se eliminan de `kiosk_heartbeats` únicamente las IP asociadas a esos equipos. No se utiliza `kiosks.json` como lista activa.
 
 ### Datos de demostración de estadísticas
 
