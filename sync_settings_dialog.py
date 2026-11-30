@@ -153,16 +153,18 @@ class SyncSettingsDialog(QDialog):
                 else "Centro principal"
             )
             peer_text = self._peer_description(config)
+            pending_events = int(status.get("outbox_events", 0))
             if not paired or not has_peer:
                 connection = "Esperando vinculación"
                 sync_state = "Sin respaldo vinculado"
             else:
                 connection = "Conectado" if status.get("peer_online") else "Sin contacto reciente"
-                sync_state = (
-                    "El respaldo está conectado"
-                    if status.get("peer_online")
-                    else "No hay sincronización reciente"
-                )
+                if not status.get("peer_online"):
+                    sync_state = "Sin sincronización reciente"
+                elif pending_events:
+                    sync_state = f"{pending_events} cambio(s) pendiente(s) de recibir"
+                else:
+                    sync_state = "Al día"
 
             if not paired or not has_peer:
                 hint = (
@@ -210,8 +212,8 @@ class SyncSettingsDialog(QDialog):
             elif status.get("peer_online"):
                 sync_state = "Al día"
                 hint = (
-                    "El centro principal está disponible. Este equipo permanece como respaldo "
-                    "y recibe los cambios automáticamente."
+                    "El centro principal respondió y la última descarga terminó correctamente. "
+                    "Este equipo permanece como respaldo y recibe los cambios automáticamente."
                 )
                 self._set_action("", None, False)
             elif not last_sync_at:
