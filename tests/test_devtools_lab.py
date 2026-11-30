@@ -1,0 +1,81 @@
+"""Tests for DevTools isolation and database comparison safety."""
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from devtools.lab_runtime import (
+    compare_profile_databases,
+    get_lab_root,
+    validate_lab_profile_path,
+)
+
+
+class DevToolsPathTests(unittest.TestCase):
+    def test_accepts_only_session_profiles_under_devlab(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DesktopKioskCenter" / "DevLab"
+            profile = root / "Session-test" / "PC1"
+            self.assertEqual(
+                validate_lab_profile_path(profile, root),
+                profile.resolve(),
+            )
+
+    def test_rejects_production_data_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DesktopKioskCenter" / "DevLab"
+            production = Path(temp_dir) / "DesktopKioskCenter"
+            with self.assertRaises(ValueError):
+                validate_lab_profile_path(production, root)
+
+    def test_rejects_paths_outside_devlab(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DesktopKioskCenter" / "DevLab"
+            outside = Path(temp_dir) / "Documents" / "PC1"
+            with self.assertRaises(ValueError):
+                validate_lab_profile_path(outside, root)
+
+    def test_lab_root_uses_current_user_data_location(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.dict(os.environ, {"APPDATA": temp_dir, "XDG_DATA_HOME": temp_dir}):
+                self.assertEqual(
+                    get_lab_root(),
+                    Path(temp_dir) / "DesktopKioskCenter" / "DevLab",
+                )
+
+
+class DevToolsDatabaseComparisonTests(unittest.TestCase):
+    def test_compares_complete_replicated_rows(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = [Path(temp_dir) / "pc1.sqlite", Path(temp_dir) / "pc2.sqlite"]
+            for path in paths:
+                with sqlite3.connect(path) as connection:
+                    connection.execute(
+                        "CREATE TABLE faculties (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+                    )
+                    connection.execute("INSERT INTO faculties(id, name) VALUES (1, 'Ingeniería')")
+            result = compare_profile_databases(*paths)
+            faculty = next(item for item in result if item["table"] == "faculties")
+            self.assertEqual(faculty["pc1"], 1)
+            self.assertEqual(faculty["pc2"], 1)
+            self.assertTrue(faculty["equal"])
+
+    def test_detects_different_records_even_when_counts_match(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            paths = [Path(temp_dir) / "pc1.sqlite", Path(temp_dir) / "pc2.sqlite"]
+            for path, name in zip(paths, ("Ingeniería", "Informática")):
+                with sqlite3.connect(path) as connection:
+                    connection.execute(
+                        "CREATE TABLE faculties (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+                    )
+                    connection.execute("INSERT INTO faculties(id, name) VALUES (1, ?)", (name,))
+            result = compare_profile_databases(*paths)
+            faculty = next(item for item in result if item["table"] == "faculties")
+            self.assertEqual(faculty["pc1"], faculty["pc2"])
+            self.assertFalse(faculty["equal"])
+
+
+if __name__ == "__main__":
+    unittest.main()

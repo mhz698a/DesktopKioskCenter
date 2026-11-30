@@ -345,7 +345,7 @@ def verify_sync_request(request, config: dict[str, Any], database) -> bool:
     return True
 
 
-def install_sync_schema(database) -> None:
+def install_sync_schema(database, config_path: Path | str | None = None) -> None:
     """Creates the durable event journal and row triggers after legacy migrations."""
     with database.connection() as connection:
         connection.executescript(
@@ -437,18 +437,19 @@ def install_sync_schema(database) -> None:
             """)
         connection.execute(
             "INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('node_id', ?)",
-            (str(load_sync_config().get("node_id", "local")),),
+            (str(load_sync_config(config_path).get("node_id", "local")),),
         )
 
 
 class SyncEngine:
-    def __init__(self, database):
+    def __init__(self, database, config_path: Path | str | None = None):
         self.database = database
-        self.config = load_sync_config()
-        install_sync_schema(database)
+        self.config_path = Path(config_path) if config_path is not None else None
+        self.config = load_sync_config(self.config_path)
+        install_sync_schema(database, self.config_path)
 
     def status(self) -> dict[str, Any]:
-        config = load_sync_config()
+        config = load_sync_config(self.config_path)
         self.config.update(config)
         role = str(config.get("role", "standalone"))
         node_id = str(config.get("node_id", ""))
@@ -854,7 +855,7 @@ class SyncEngine:
 
     def pull_once(self) -> int:
         import requests
-        config = load_sync_config()
+        config = load_sync_config(self.config_path)
         if config.get("role") != "replica":
             return 0
         primary_url = str(config.get("primary_url") or "").rstrip("/")
@@ -993,7 +994,7 @@ def rejoin_as_replica(
         )
 
     backup_path = _backup_sqlite_database(database)
-    engine = SyncEngine(database)
+    engine = SyncEngine(database, config_path=path)
     try:
         engine.apply_snapshot(payload, allow_replace=True, clear_local_journal=True)
         new_config = dict(config)

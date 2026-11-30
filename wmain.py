@@ -1,6 +1,7 @@
 import ipaddress
 import socket
 import platform
+import os
 from urllib.parse import urlparse
 
 import pywinstyles
@@ -33,7 +34,10 @@ class MainWindow(QMainWindow):
     def __init__(self, database: Database | None = None):
         super().__init__()
         # DesktopKioskCenter
-        self.setWindowTitle("Centro de computo - Panel de control")
+        lab_label = os.environ.get("DESKTOPKIOSKCENTER_LAB_LABEL", "").strip()
+        base_title = "Centro de computo - Panel de control"
+        display_title = f"{base_title} [DEVTOOLS · {lab_label}]" if lab_label else base_title
+        self.setWindowTitle(display_title)
         self.resize(1100, 620)
         self._closing = False
 
@@ -59,7 +63,7 @@ class MainWindow(QMainWindow):
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(16, 10, 16, 10)
 
-        self.application_title = QLabel("Centro de computo - Panel de control", header)
+        self.application_title = QLabel(display_title, header)
         self.application_title.setObjectName("applicationTitle")
 
         right_header = QVBoxLayout()
