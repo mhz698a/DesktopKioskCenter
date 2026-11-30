@@ -136,7 +136,7 @@ class LabWindow(QMainWindow):
         layout.addWidget(self.table, 1)
 
         controls = QGridLayout()
-        self.start_button = QPushButton("Iniciar centros sin emparejar")
+        self.start_button = QPushButton("Iniciar escenario DevTools")
         self.stop_button = QPushButton("Detener ambos centros")
         self.cut_button = QPushButton("Simular corte de red")
         self.restore_button = QPushButton("Restablecer red")
@@ -160,7 +160,7 @@ class LabWindow(QMainWindow):
                     self.pc1_ip_input.text(),
                     self.pc2_ip_input.text(),
                 ),
-                "Centros iniciados sin emparejar",
+                "Escenario DevTools iniciado",
             )
         )
         self.stop_button.clicked.connect(self._stop_nodes)

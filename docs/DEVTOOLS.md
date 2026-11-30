@@ -6,6 +6,8 @@ DevTools ejecuta dos procesos independientes de DesktopKioskCenter en una sola c
 
 Instala las dependencias con `python -m pip install -r requirements.txt`. Desde la raíz del repositorio ejecuta `run_devtools.bat` o `python -m devtools.lab_launcher`.
 
+Antes de iniciar el laboratorio, cierra la instalación normal de DesktopKioskCenter y cualquier otro DevTools que esté usando el puerto TCP 7085 en esta misma computadora. El servidor normal escucha en todas las interfaces y no puede compartir ese puerto con las dos instancias aisladas.
+
 En el panel introduce las IP de PC1 y PC2. Los valores iniciales son `127.0.0.10` y `127.0.0.11`; puedes usar otras IP loopback distintas, excepto las direcciones internas reservadas para los servicios del laboratorio. DevTools valida que ambas sean IPv4 de loopback, diferentes entre sí y no reservadas.
 
 ## Prueba de emparejamiento por IP y PIN
