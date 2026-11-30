@@ -1,1 +1,1 @@
-"""Herramientas locales de desarrollo; excluidas de producción."""
+"""Herramientas internas de desarrollo de DesktopKioskCenter."""
