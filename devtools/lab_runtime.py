@@ -188,7 +188,6 @@ class LabManager:
         self.proxy: LabProxy | None = None
         self.proxy_port: int | None = LAB_CENTER_PORT
         self.active_primary_index: int | None = None
-        self.isolated_primary_index: int | None = None
         self.pairing_code = ""
 
     def _create_session(self) -> None:
@@ -533,7 +532,6 @@ class LabManager:
             raise RuntimeError("La configuración del segundo centro no permite emparejarlo.")
 
         self.active_primary_index = primary_index
-        self.isolated_primary_index = None
         self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
         self._start_proxies()
 
@@ -764,88 +762,6 @@ class LabManager:
 
         return {"offline_bidirectional": True, "checks": verified}
 
-    def promote_replica(self) -> dict[str, Any]:
-        """Aísla el principal, espera la ventana de desconexión y usa la promoción real."""
-        if self.active_primary_index is None or self.proxy is None:
-            raise RuntimeError("El escenario no está iniciado.")
-        old_index = self.active_primary_index
-        replica_index = 2 if old_index == 1 else 1
-        replica_config = self._read_config(replica_index)
-        if replica_config.get("role") != "replica" or not self.is_running(replica_index):
-            raise RuntimeError("El centro de respaldo debe estar activo y configurado como réplica.")
-
-        differences = [
-            item["table"] for item in self.table_comparison()
-            if not item["equal"]
-        ]
-        if differences:
-            raise RuntimeError(
-                "No se promoverá una réplica con datos divergentes. "
-                "Tablas que todavía difieren: " + ", ".join(differences)
-            )
-
-        self.proxy.set_enabled(False)
-        self._stop_process(old_index)
-        # promote_replica_to_primary rejects promotion while the last pull is fresh.
-        time.sleep(6.5)
-
-        from database import Database
-        from sync_engine import SyncEngine
-
-        database = Database(
-            db_path=self._database_path(replica_index),
-            legacy_dir=self.profiles[replica_index],
-            sync_config_path=self._config_path(replica_index),
-        )
-        database.initialize()
-        engine = SyncEngine(database, config_path=self._config_path(replica_index))
-        result = engine.promote_replica_to_primary(path=self._config_path(replica_index))
-
-        self.active_primary_index = replica_index
-        self.isolated_primary_index = old_index
-        self.proxy.set_target("127.0.0.1", self.ports[replica_index])
-        self.proxy.set_enabled(True)
-        return result
-
-    def rejoin_previous_primary(self) -> dict[str, Any]:
-        """Descarga un snapshot del nuevo principal y reinicia el antiguo como réplica."""
-        if self.active_primary_index is None or self.proxy is None:
-            raise RuntimeError("El escenario no está iniciado.")
-        old_index = 2 if self.active_primary_index == 1 else 1
-        if self.is_running(old_index):
-            raise RuntimeError("El antiguo principal debe permanecer detenido durante la reintegración.")
-        old_config = self._read_config(old_index)
-        if old_config.get("role") != "primary":
-            raise RuntimeError("El perfil detenido no corresponde al antiguo principal.")
-
-        from database import Database
-        from sync_engine import load_sync_config, rejoin_as_replica, save_sync_config
-
-        database = Database(
-            db_path=self._database_path(old_index),
-            legacy_dir=self.profiles[old_index],
-            sync_config_path=self._config_path(old_index),
-        )
-        database.initialize()
-        result = rejoin_as_replica(
-            database,
-            f"http://127.0.0.1:{self.ports[self.active_primary_index]}",
-            path=self._config_path(old_index),
-        )
-
-        old_config = load_sync_config(self._config_path(old_index))
-        old_config["primary_url"] = self.proxy_url
-        save_sync_config(old_config, self._config_path(old_index))
-
-        active_config = load_sync_config(self._config_path(self.active_primary_index))
-        active_config["peer_url"] = f"http://127.0.0.1:{self.ports[old_index]}"
-        save_sync_config(active_config, self._config_path(self.active_primary_index))
-
-        self._start_process(old_index)
-        self._wait_for_api(old_index)
-        self.isolated_primary_index = None
-        return result
-
     def reset_session(self) -> None:
         self.stop_all()
         if self.session_dir is None:
@@ -859,5 +775,4 @@ class LabManager:
         self.profiles = {}
         self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
         self.active_primary_index = None
-        self.isolated_primary_index = None
         self.pairing_code = ""

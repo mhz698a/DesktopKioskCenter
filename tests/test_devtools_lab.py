@@ -150,6 +150,80 @@ class DevToolsPairingIPTests(unittest.TestCase):
         )
 
 
+
+class DevToolsPairingFlowTests(unittest.TestCase):
+    def test_pair_centers_uses_entered_ips_and_persists_mutual_peer_identity(self):
+        from sync_engine import load_sync_config, save_sync_config
+
+        class RunningProcess:
+            @staticmethod
+            def poll():
+                return None
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            pc1 = root / "PC1"
+            pc2 = root / "PC2"
+            pc1.mkdir()
+            pc2.mkdir()
+            pc1_config_path = pc1 / "sync_config.json"
+            pc2_config_path = pc2 / "sync_config.json"
+            pc1_config = load_sync_config(pc1_config_path)
+            pc1_config.update({
+                "node_id": "devtools-pc1",
+                "role": "primary",
+                "cluster_id": "devtools-pair-cluster",
+                "primary_node_id": "devtools-pc1",
+                "peer_node_id": "",
+                "peer_url": "",
+                "pairing_code": "123456",
+                "shared_secret": "primary-shared-secret-for-testing",
+            })
+            pc2_config = load_sync_config(pc2_config_path)
+            pc2_config.update({"node_id": "devtools-pc2", "role": "standalone"})
+            save_sync_config(pc1_config, pc1_config_path)
+            save_sync_config(pc2_config, pc2_config_path)
+
+            manager = LabManager()
+            manager.profiles = {1: pc1, 2: pc2}
+            manager.set_center_ips("127.0.0.20", "127.0.0.21")
+            manager.proxies = {1: object(), 2: object()}
+            manager.processes = {1: RunningProcess(), 2: RunningProcess()}
+
+            def fake_join(url, pin, path=None, advertised_url="", preflight_checked=False):
+                self.assertEqual(url, "http://127.0.0.20:7085")
+                self.assertEqual(pin, "123456")
+                self.assertEqual(advertised_url, "http://127.0.0.21:7085")
+                primary = load_sync_config(pc1_config_path)
+                replica = load_sync_config(pc2_config_path)
+                primary["peer_node_id"] = "devtools-pc2"
+                primary["peer_url"] = advertised_url
+                replica.update({
+                    "role": "replica",
+                    "cluster_id": primary["cluster_id"],
+                    "primary_node_id": primary["node_id"],
+                    "primary_url": url,
+                    "shared_secret": primary["shared_secret"],
+                })
+                save_sync_config(primary, pc1_config_path)
+                save_sync_config(replica, pc2_config_path)
+                return {
+                    "cluster_id": primary["cluster_id"],
+                    "primary_node_id": primary["node_id"],
+                }
+
+            with patch("sync_engine.check_primary_reachable", return_value="http://127.0.0.20:7085") as check, \
+                 patch("sync_engine.join_primary", side_effect=fake_join) as join:
+                result = manager.pair_centers("127.0.0.20", "127.0.0.21", "123456")
+
+            check.assert_called_once_with("http://127.0.0.20:7085")
+            join.assert_called_once()
+            self.assertTrue(result["paired"])
+            self.assertEqual(load_sync_config(pc1_config_path)["peer_node_id"], "devtools-pc2")
+            self.assertEqual(load_sync_config(pc2_config_path)["primary_node_id"], "devtools-pc1")
+
+
+
 class DevToolsDatabaseComparisonTests(unittest.TestCase):
     def test_compares_complete_replicated_rows(self):
         with tempfile.TemporaryDirectory() as temp_dir:
