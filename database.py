@@ -36,9 +36,15 @@ class Database:
     %APPDATA%\\DesktopKioskCenter\\desktopkioskcenter.sqlite3 en Windows.
     """
 
-    def __init__(self, db_path: Path | str | None = None, legacy_dir: Path | str | None = None):
+    def __init__(
+        self,
+        db_path: Path | str | None = None,
+        legacy_dir: Path | str | None = None,
+        sync_config_path: Path | str | None = None,
+    ):
         self.path = Path(db_path) if db_path is not None else DATABASE_FILE
         self.legacy_dir = Path(legacy_dir) if legacy_dir is not None else BASE_DIR
+        self.sync_config_path = Path(sync_config_path) if sync_config_path is not None else None
         # Only the production database participates in remote write forwarding.
         self._sync_forwarding_enabled = db_path is None
 
@@ -440,7 +446,7 @@ class Database:
         self._sync_faculty_catalog_from_records()
         self._sync_external_user_catalogs_from_records()
         from sync_engine import install_sync_schema
-        install_sync_schema(self)
+        install_sync_schema(self, config_path=self.sync_config_path)
 
     def _migrate_legacy_kiosks_json(self) -> None:
         """Imports the old AppData kiosks.json exactly once, preserving the source file."""

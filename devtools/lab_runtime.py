@@ -475,6 +475,7 @@ class LabManager:
         database = Database(
             db_path=self._database_path(index),
             legacy_dir=self.profiles[index],
+            sync_config_path=self._config_path(index),
         )
         database.initialize()
         removed_accesses, removed_logins = remove_previous_demo_data(database)
@@ -516,6 +517,7 @@ class LabManager:
         database = Database(
             db_path=self._database_path(replica_index),
             legacy_dir=self.profiles[replica_index],
+            sync_config_path=self._config_path(replica_index),
         )
         database.initialize()
         engine = SyncEngine(database, config_path=self._config_path(replica_index))
@@ -544,6 +546,7 @@ class LabManager:
         database = Database(
             db_path=self._database_path(old_index),
             legacy_dir=self.profiles[old_index],
+            sync_config_path=self._config_path(old_index),
         )
         database.initialize()
         result = rejoin_as_replica(

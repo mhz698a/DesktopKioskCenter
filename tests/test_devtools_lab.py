@@ -13,6 +13,8 @@ from devtools.lab_runtime import (
     get_lab_root,
     validate_lab_profile_path,
 )
+from database import Database
+from sync_engine import load_sync_config, save_sync_config
 
 
 class DevToolsPathTests(unittest.TestCase):
@@ -85,6 +87,28 @@ class DevToolsPathTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("fuera de DesktopKioskCenter/DevLab", result.stderr)
+
+
+    def test_database_initialization_uses_the_profile_sync_identity(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile = Path(temp_dir) / "DesktopKioskCenter" / "DevLab" / "Session-test" / "PC1"
+            profile.mkdir(parents=True)
+            config_path = profile / "sync_config.json"
+            config = load_sync_config(config_path)
+            config["node_id"] = "isolated-lab-node"
+            save_sync_config(config, config_path)
+
+            database = Database(
+                db_path=profile / "desktopkioskcenter.sqlite3",
+                legacy_dir=profile,
+                sync_config_path=config_path,
+            )
+            database.initialize()
+            with database.connection() as connection:
+                row = connection.execute(
+                    "SELECT value FROM sync_meta WHERE key='node_id'"
+                ).fetchone()
+            self.assertEqual(row["value"], "isolated-lab-node")
 
 
 class DevToolsDatabaseComparisonTests(unittest.TestCase):
