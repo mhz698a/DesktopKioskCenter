@@ -537,7 +537,7 @@ def install_sync_schema(database, config_path: Path | str | None = None) -> None
             )
             key_new = f"CAST(NEW.{primary_key} AS TEXT)"
             key_old = f"CAST(OLD.{primary_key} AS TEXT)"
-            new_payload = ", ".join(f"'{column}', {column}" for column in columns)
+            new_payload = ", ".join(f"'{column}', NEW.{column}" for column in columns)
             old_payload = ", ".join(f"'{column}', OLD.{column}" for column in columns)
             row_new_payload = ", ".join(f"'{column}', {column}" for column in columns)
             guard = "COALESCE((SELECT value FROM sync_meta WHERE key='apply_remote'), '0') <> '1'"

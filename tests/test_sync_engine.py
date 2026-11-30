@@ -137,6 +137,10 @@ class SyncEngineTests(unittest.TestCase):
         self.assertEqual(len(first_batch), 1)
         self.assertEqual(first_batch[0]["entity"], "internal_students")
         self.assertEqual(first_batch[0]["operation"], "insert")
+        self.assertEqual(
+            first_batch[0]["payload"]["sync_uid"],
+            "internal_students:ana.sync@example.com",
+        )
 
         self.assertEqual(self.replica_sync.apply_events(first_batch), 1)
         self.assertEqual(
@@ -152,6 +156,9 @@ class SyncEngineTests(unittest.TestCase):
             "expediente": "SYNC-101",
         })
         second_batch = self._events(self.primary, after=1)
+        self.assertEqual(len(second_batch), 1)
+        self.assertEqual(second_batch[0]["operation"], "update")
+        self.assertEqual(second_batch[0]["payload"]["nombres"], "Ana María")
         self.assertEqual(self.replica_sync.apply_events(second_batch), 1)
         self.assertEqual(
             self.replica.list_internal_students()[0]["expediente"],
