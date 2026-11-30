@@ -11,6 +11,7 @@ from sync_engine import (
     SyncEngine,
     accept_pairing,
     configure_primary,
+    forget_paired_center,
     load_sync_config,
     save_sync_config,
     rejoin_as_replica,
@@ -703,6 +704,79 @@ class SyncEngineTests(unittest.TestCase):
         )
         self.assertEqual(primary_sync.status()["outbox_events"], 0)
         self.assertEqual(replica_sync.status()["outbox_events"], 0)
+
+
+
+    def test_forgetting_paired_center_revokes_peer_and_preserves_local_data(self):
+        config_path = Path(self.temp_dir.name) / "replacement-sync.json"
+        local_node_id = "local-survivor-node"
+        config = load_sync_config(config_path)
+        config.update({
+            "node_id": local_node_id,
+            "role": "replica",
+            "cluster_id": "replacement-cluster",
+            "primary_node_id": "lost-center-node",
+            "primary_url": "http://192.168.1.20:7085",
+            "shared_secret": "old-shared-secret-that-must-be-revoked",
+        })
+        save_sync_config(config, config_path)
+
+        self.replica.add_internal_student({
+            "nombres": "Registro Conservado",
+            "apellidos": "Centro Local",
+            "email": "preserved@example.com",
+            "facultad": "Facultad de Informática",
+            "expediente": "KEEP-001",
+        })
+        with self.replica.connection() as connection:
+            connection.execute("UPDATE sync_meta SET value='73' WHERE key='last_sequence'")
+            connection.execute(
+                "INSERT OR REPLACE INTO sync_peer_state(node_id,last_ack_sequence,last_seen_at) "
+                "VALUES ('lost-center-node', 50, 123.0)"
+            )
+            outbox_before = connection.execute(
+                "SELECT COUNT(*) FROM sync_outbox"
+            ).fetchone()[0]
+
+        result = forget_paired_center(self.replica, config_path)
+        saved = load_sync_config(config_path)
+
+        self.assertEqual(saved["role"], "primary")
+        self.assertEqual(saved["node_id"], local_node_id)
+        self.assertEqual(saved["primary_node_id"], local_node_id)
+        self.assertEqual(saved["cluster_id"], "replacement-cluster")
+        self.assertEqual(saved["peer_node_id"], "")
+        self.assertEqual(saved["peer_url"], "")
+        self.assertNotEqual(saved["shared_secret"], "old-shared-secret-that-must-be-revoked")
+        self.assertEqual(saved["pairing_code"], result["pairing_code"])
+        self.assertEqual(len(result["pairing_code"]), 6)
+        self.assertEqual(result["forgotten_node_id"], "lost-center-node")
+        self.assertEqual(
+            [row["email"] for row in self.replica.list_internal_students()],
+            ["preserved@example.com"],
+        )
+
+        with self.replica.connection() as connection:
+            meta = {
+                row["key"]: row["value"]
+                for row in connection.execute(
+                    "SELECT key,value FROM sync_meta WHERE key IN "
+                    "('last_sequence','last_sync_at','last_error','bootstrap_complete')"
+                )
+            }
+            peer_count = connection.execute(
+                "SELECT COUNT(*) FROM sync_peer_state"
+            ).fetchone()[0]
+            outbox_after = connection.execute(
+                "SELECT COUNT(*) FROM sync_outbox"
+            ).fetchone()[0]
+
+        self.assertEqual(meta["last_sequence"], "0")
+        self.assertEqual(meta["last_sync_at"], "0")
+        self.assertEqual(meta["last_error"], "")
+        self.assertEqual(meta["bootstrap_complete"], "1")
+        self.assertEqual(peer_count, 0)
+        self.assertEqual(outbox_after, outbox_before)
 
 
 

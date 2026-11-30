@@ -175,6 +175,79 @@ def configure_primary(path: Path | str | None = None) -> dict[str, Any]:
     }
 
 
+
+def forget_paired_center(
+    database=None,
+    path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Revokes the old peer and opens this existing centre for a replacement.
+
+    Local SQLite data, outbox events, conflicts and record versions are retained.
+    A new shared secret and one-time pairing PIN invalidate the previous peer.
+    """
+    config = load_sync_config(path)
+    role = str(config.get("role") or "standalone")
+    if role not in {"primary", "replica"}:
+        raise ValueError("Este centro no tiene un emparejamiento que pueda olvidarse.")
+
+    old_peer_id = (
+        str(config.get("peer_node_id") or "")
+        if role == "primary"
+        else str(config.get("primary_node_id") or "")
+    )
+    old_peer_url = (
+        str(config.get("peer_url") or "")
+        if role == "primary"
+        else str(config.get("primary_url") or "")
+    )
+    if not old_peer_id or not config.get("shared_secret"):
+        raise ValueError("No existe un centro emparejado que pueda revocarse.")
+
+    # Break the old trust relationship before creating the new pairing PIN.
+    # Keep node_id and cluster_id so this centre retains its logical identity.
+    config.update({
+        "role": "standalone",
+        "primary_url": "",
+        "primary_node_id": "",
+        "peer_node_id": "",
+        "peer_url": "",
+        "shared_secret": "",
+        "pairing_code": "",
+        "pairing_expires_at": 0,
+        "pairing_attempts": 0,
+        "pairing_locked_until": 0,
+        "promotion": None,
+    })
+    save_sync_config(config, path)
+
+    pairing = configure_primary(path)
+
+    if database is not None:
+        # last_sequence belongs to the previous peer's event stream. A new
+        # partner starts its own sequence at zero. Keep local outbox and
+        # version history so the replacement receives the centre's data.
+        with database.connection() as connection:
+            connection.execute(
+                "UPDATE sync_meta SET value='0' WHERE key='last_sequence'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='0' WHERE key='last_sync_at'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='' WHERE key='last_error'"
+            )
+            connection.execute(
+                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+            )
+            connection.execute("DELETE FROM sync_peer_state")
+
+    return {
+        **pairing,
+        "forgotten_node_id": old_peer_id,
+        "forgotten_peer_url": old_peer_url,
+    }
+
+
 def accept_pairing(
     config: dict[str, Any],
     node_id: str,
