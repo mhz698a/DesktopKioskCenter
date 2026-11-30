@@ -52,6 +52,8 @@ class SyncSettingsDialog(QDialog):
         self.last_sync_label = QLabel()
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
+        self.recovery_hint_label = QLabel()
+        self.recovery_hint_label.setWordWrap(True)
         form = QFormLayout()
         form.addRow("Rol:", self.role_label)
         form.addRow("Identidad local:", self.node_label)
@@ -61,12 +63,20 @@ class SyncSettingsDialog(QDialog):
         form.addRow("Eventos pendientes:", self.pending_label)
         form.addRow("Último contacto:", self.last_sync_label)
         form.addRow("Diagnóstico:", self.error_label)
+        form.addRow("Procedimiento de recuperación:", self.recovery_hint_label)
         layout.addLayout(form)
 
         self.create_primary_button = QPushButton("Crear grupo principal")
         self.join_replica_button = QPushButton("Conectar como réplica")
-        self.promote_replica_button = QPushButton("Promover a principal temporal")
-        self.rejoin_primary_button = QPushButton("Reintegrar como réplica")
+        self.promote_replica_button = QPushButton("Promover esta réplica a principal")
+        self.rejoin_primary_button = QPushButton("Reintegrar ESTE centro como réplica")
+        self.promote_replica_button.setToolTip(
+            "Solo se habilita cuando el principal actual lleva más de seis segundos desconectado."
+        )
+        self.rejoin_primary_button.setToolTip(
+            "Se ejecuta en el centro antiguo que debe convertirse en réplica. "
+            "El otro centro debe ser el principal vigente y tener una generación mayor."
+        )
         self.create_primary_button.clicked.connect(self.create_primary)
         self.join_replica_button.clicked.connect(self.join_replica)
         self.promote_replica_button.clicked.connect(self.promote_replica)
@@ -155,6 +165,59 @@ class SyncSettingsDialog(QDialog):
             and bool(config.get("peer_node_id"))
             and bool(config.get("shared_secret"))
         )
+
+        if is_replica:
+            if not status.get("bootstrap_complete"):
+                recovery_hint = (
+                    "Esta réplica no terminó la sincronización inicial. No la promociones."
+                )
+            elif not last_sync_at:
+                recovery_hint = (
+                    "No existe una sincronización confirmada. No se puede asumir autoridad."
+                )
+            elif status.get("peer_online"):
+                recovery_hint = (
+                    "El principal actual sigue conectado. Para devolver la autoridad a esta PC, "
+                    "apaga o aísla físicamente el principal actual. Cuando lleve más de seis "
+                    "segundos desconectado, se habilitará «Promover esta réplica a principal»."
+                )
+            elif int(status.get("outbox_events", 0)):
+                recovery_hint = (
+                    "Hay cambios locales pendientes. No se permite promover hasta resolverlos."
+                )
+            elif int(status.get("sync_conflicts", 0)):
+                recovery_hint = (
+                    "Hay conflictos de sincronización sin resolver. Deben corregirse antes de promover."
+                )
+            else:
+                recovery_hint = (
+                    "La réplica cumple los requisitos para asumir la autoridad. "
+                    "Comprueba la última sincronización y promuévela manualmente."
+                )
+        elif is_primary and config.get("promotion"):
+            recovery_hint = (
+                "Esta PC es el principal que asumió la autoridad. Para volver a la PC original: "
+                "1) en la PC original ejecuta «Reintegrar ESTE centro como réplica» apuntando a esta PC; "
+                "2) espera a que termine su sincronización; 3) apaga o aísla esta PC; "
+                "4) promueve la réplica en la PC original; 5) vuelve a esta PC y reintegrala como réplica."
+            )
+        elif is_primary and config.get("peer_node_id"):
+            recovery_hint = (
+                "Este principal está emparejado. Si fue reemplazado por el otro centro, "
+                "ejecuta «Reintegrar ESTE centro como réplica» aquí. La otra PC debe estar "
+                "activa como principal y anunciar una generación mayor."
+            )
+        elif is_primary:
+            recovery_hint = (
+                "Este principal no muestra un centro emparejado. No crees otro grupo ni borres "
+                "la configuración; revisa el respaldo de sync_config.json."
+            )
+        else:
+            recovery_hint = (
+                "Esta instalación es independiente y no tiene un procedimiento de retorno "
+                "configurado para el grupo anterior."
+            )
+        self.recovery_hint_label.setText(recovery_hint)
 
     def create_primary(self):
         local_ip = self._local_ip()
@@ -359,10 +422,14 @@ class SyncSettingsDialog(QDialog):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        config = load_sync_config()
+        saved_peer_url = str(config.get("peer_url") or "").strip()
+        default_peer_url = saved_peer_url or "http://192.168.1.11:7085"
         primary_url, ok = self._get_text(
-            "Principal temporal",
-            "Introduce la dirección del centro que asumió la autoridad:",
-            "http://192.168.1.11:7085",
+            "Principal vigente",
+            "Introduce la dirección del centro que actualmente tiene la autoridad. "
+            "Se propone la IP del centro emparejado; confirma que corresponde al otro equipo:",
+            default_peer_url,
         )
         if not ok or not primary_url.strip():
             return
