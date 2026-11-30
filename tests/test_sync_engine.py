@@ -557,10 +557,10 @@ class SyncEngineTests(unittest.TestCase):
             [row["email"] for row in self.replica.list_internal_students()],
             [email],
         )
-        self.assertEqual(
-            [row["email"] for row in self.replica.list_access_logs()],
-            [email],
-        )
+        access_logs = self.replica.list_access_logs()
+        self.assertEqual(len(access_logs), 1)
+        self.assertEqual(access_logs[0]["expediente"], "9081726354")
+        self.assertEqual(access_logs[0]["nombres"], "Registro Sin Respaldo")
         self.assertEqual(
             [row["identifier"] for row in self.replica.list_received_logins()],
             [email],
