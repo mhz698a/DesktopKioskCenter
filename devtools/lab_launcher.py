@@ -7,9 +7,12 @@ import traceback
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
+    QFormLayout,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -54,6 +57,28 @@ class LabWindow(QMainWindow):
         self.session_label = QLabel("Sesión: todavía no creada")
         self.session_label.setWordWrap(True)
         layout.addWidget(self.session_label)
+
+        pairing_group = QGroupBox("Emparejamiento por IP · laboratorio aislado")
+        pairing_form = QFormLayout(pairing_group)
+        self.pc1_ip_input = QLineEdit("127.0.0.10")
+        self.pc2_ip_input = QLineEdit("127.0.0.11")
+        self.pairing_pin_input = QLineEdit()
+        self.pairing_pin_input.setMaxLength(6)
+        self.pairing_pin_input.setPlaceholderText("PIN de seis dígitos")
+        self.pc1_ip_input.setToolTip("IP loopback local usada para simular PC1. Puerto fijo 7085.")
+        self.pc2_ip_input.setToolTip("IP loopback local usada para simular PC2. Puerto fijo 7085.")
+        pairing_form.addRow("IP de PC1:", self.pc1_ip_input)
+        pairing_form.addRow("IP de PC2:", self.pc2_ip_input)
+        pairing_form.addRow("PIN generado en PC1:", self.pairing_pin_input)
+        pairing_controls = QHBoxLayout()
+        self.check_ips_button = QPushButton("Comprobar IPs")
+        self.pair_button = QPushButton("Emparejar PC2 con PC1")
+        self.forget_pairing_button = QPushButton("Olvidar IP y preparar PC2 nueva")
+        pairing_controls.addWidget(self.check_ips_button)
+        pairing_controls.addWidget(self.pair_button)
+        pairing_controls.addWidget(self.forget_pairing_button)
+        pairing_form.addRow(pairing_controls)
+        layout.addWidget(pairing_group)
 
         nodes = QGridLayout()
         self.node_labels = {}
@@ -111,38 +136,36 @@ class LabWindow(QMainWindow):
         layout.addWidget(self.table, 1)
 
         controls = QGridLayout()
-        self.start_button = QPushButton("Iniciar / reiniciar escenario")
+        self.start_button = QPushButton("Iniciar centros sin emparejar")
         self.stop_button = QPushButton("Detener ambos centros")
         self.cut_button = QPushButton("Simular corte de red")
         self.restore_button = QPushButton("Restablecer red")
-        self.promote_button = QPushButton("Promover réplica")
-        self.rejoin_button = QPushButton("Reintegrar antiguo principal")
         self.reset_button = QPushButton("Eliminar escenario")
         self.seed_button = QPushButton("Generar datos de prueba (90 días)")
         self.offline_registration_button = QPushButton(
-            "Probar registro con PC2 apagada y reconexión"
+            "Probar escritura bidireccional con el otro centro apagado"
         )
         controls.addWidget(self.start_button, 0, 0)
         controls.addWidget(self.stop_button, 0, 1)
         controls.addWidget(self.cut_button, 1, 0)
         controls.addWidget(self.restore_button, 1, 1)
-        controls.addWidget(self.promote_button, 2, 0)
-        controls.addWidget(self.rejoin_button, 2, 1)
-        controls.addWidget(self.reset_button, 3, 0, 1, 2)
-        controls.addWidget(self.seed_button, 4, 0, 1, 2)
-        controls.addWidget(self.offline_registration_button, 5, 0, 1, 2)
+        controls.addWidget(self.reset_button, 2, 0, 1, 2)
+        controls.addWidget(self.seed_button, 3, 0, 1, 2)
+        controls.addWidget(self.offline_registration_button, 4, 0, 1, 2)
         layout.addLayout(controls)
 
-        self.start_button.clicked.connect(lambda: self._run_worker(self.manager.start_lab, "Escenario iniciado"))
+        self.start_button.clicked.connect(
+            lambda: self._run_worker(
+                lambda: self.manager.start_lab(
+                    self.pc1_ip_input.text(),
+                    self.pc2_ip_input.text(),
+                ),
+                "Centros iniciados sin emparejar",
+            )
+        )
         self.stop_button.clicked.connect(self._stop_nodes)
         self.cut_button.clicked.connect(lambda: self._set_network(False))
         self.restore_button.clicked.connect(lambda: self._set_network(True))
-        self.promote_button.clicked.connect(
-            lambda: self._run_worker(self.manager.promote_replica, "La réplica asumió la autoridad")
-        )
-        self.rejoin_button.clicked.connect(
-            lambda: self._run_worker(self.manager.rejoin_previous_primary, "El antiguo principal se reintegró como réplica")
-        )
         self.reset_button.clicked.connect(self._reset_scenario)
         self.seed_button.clicked.connect(
             lambda: self._run_worker(
@@ -152,8 +175,33 @@ class LabWindow(QMainWindow):
         )
         self.offline_registration_button.clicked.connect(
             lambda: self._run_worker(
-                self.manager.verify_registration_with_replica_offline,
-                "El registro se confirmó con PC2 apagada y PC2 lo recibió al reconectarse",
+                self.manager.verify_bidirectional_offline,
+                "PC1 y PC2 registraron datos mientras el otro centro estaba apagado; ambos sincronizaron al reconectarse",
+            )
+        )
+        self.check_ips_button.clicked.connect(
+            lambda: self._run_worker(
+                lambda: self.manager.check_center_ips(
+                    self.pc1_ip_input.text(),
+                    self.pc2_ip_input.text(),
+                ),
+                "Las dos IP respondieron al endpoint de DesktopKioskCenter",
+            )
+        )
+        self.pair_button.clicked.connect(
+            lambda: self._run_worker(
+                lambda: self.manager.pair_centers(
+                    self.pc1_ip_input.text(),
+                    self.pc2_ip_input.text(),
+                    self.pairing_pin_input.text(),
+                ),
+                "Emparejamiento de PC2 completado",
+            )
+        )
+        self.forget_pairing_button.clicked.connect(
+            lambda: self._run_worker(
+                self.manager.forget_center_and_prepare_replacement,
+                "PC2 anterior revocada; una PC nueva está preparada para emparejarse",
             )
         )
 
@@ -170,14 +218,18 @@ class LabWindow(QMainWindow):
             self.stop_button,
             self.cut_button,
             self.restore_button,
-            self.promote_button,
-            self.rejoin_button,
             self.reset_button,
             self.seed_button,
             self.offline_registration_button,
+            self.check_ips_button,
+            self.pair_button,
+            self.forget_pairing_button,
             *(button for controls in self.node_buttons.values() for button in controls),
         ):
             button.setEnabled(not busy)
+        self.pc1_ip_input.setEnabled(not busy and self.manager.proxy is None)
+        self.pc2_ip_input.setEnabled(not busy and self.manager.proxy is None)
+        self.pairing_pin_input.setEnabled(not busy)
 
     def _run_worker(self, callback, success_message):
         if self.worker is not None and self.worker.isRunning():
@@ -203,10 +255,28 @@ class LabWindow(QMainWindow):
                     f"anteriores reemplazados: {result['removed_accesses']} accesos y "
                     f"{result['removed_logins']} logs"
                 )
-            elif isinstance(result, dict) and result.get("offline_registration"):
+            elif isinstance(result, dict) and result.get("offline_bidirectional"):
                 success_message += (
-                    f".\nCorreo: {result['email']} · Expediente: {result['expediente']} · "
-                    "Verificación en PC2: correcta"
+                    f".\nPruebas completadas: {len(result.get('checks', []))} · "
+                    "PC1→PC2 y PC2→PC1 verificadas"
+                )
+            elif isinstance(result, dict) and result.get("paired"):
+                self.pairing_pin_input.clear()
+                success_message += (
+                    f".\nPC1: {result['primary_ip']} · PC2: {result['joining_ip']} · "
+                    "identidades verificadas en ambos perfiles"
+                )
+            elif isinstance(result, dict) and result.get("pairing_code"):
+                self.pairing_pin_input.setText(result["pairing_code"])
+                success_message += (
+                    f".\nPIN nuevo: {result['pairing_code'][:3]} {result['pairing_code'][3:]} · "
+                    "el equipo anterior quedó revocado"
+                )
+            elif isinstance(result, dict) and "generated" in result:
+                success_message += (
+                    f".\nRegistros nuevos: {result['generated']} · "
+                    f"anteriores reemplazados: {result['removed_accesses']} accesos y "
+                    f"{result['removed_logins']} logs"
                 )
             QMessageBox.information(self, "DevTools", success_message)
         self.refresh_view()
@@ -246,29 +316,29 @@ class LabWindow(QMainWindow):
                 state = self.manager.node_status(index)
                 statuses[index] = state
                 running = bool(state.get("running"))
-                isolated = index == self.manager.isolated_primary_index
                 start_button, stop_button, restart_button = self.node_buttons[index]
                 if not self._busy:
-                    start_button.setEnabled(
-                        self.manager.proxy is not None and not running and not isolated
-                    )
+                    start_button.setEnabled(self.manager.proxy is not None and not running)
                     stop_button.setEnabled(self.manager.proxy is not None and running)
-                    restart_button.setEnabled(
-                        self.manager.proxy is not None and running and not isolated
-                    )
+                    restart_button.setEnabled(self.manager.proxy is not None and running)
                 api = state.get("api") or {}
                 age = api.get("last_sync_age_seconds")
                 age_text = f"{age:.1f} s" if isinstance(age, (int, float)) else "sin sincronización"
+                role = (
+                    "Centro activo · escritura local"
+                    if state.get("role") in {"primary", "replica"}
+                    else "Sin emparejar"
+                )
                 details = [
-                    f"Proceso: {'Activo' if state.get('running') else 'Detenido / aislado'}",
-                    f"Rol: {state.get('role')} · generación {state.get('epoch')}",
+                    f"Proceso: {'Activo' if running else 'Detenido'}",
+                    f"Estado: {role}",
                     f"Identidad: {state.get('node_id', '—')}",
                 ]
                 if api:
                     details.extend([
-                        f"Conexión: {'activa' if api.get('peer_online') else 'sin contacto'}",
+                        f"Conexión con el otro centro: {'activa' if api.get('peer_online') else 'sin contacto'}",
                         f"Última sincronización: {age_text}",
-                        f"Secuencia aplicada: {api.get('last_applied_sequence', 0)}",
+                        f"Secuencia recibida: {api.get('last_applied_sequence', 0)}",
                         f"Eventos pendientes: {api.get('outbox_events', 0)}",
                         f"Conflictos: {api.get('sync_conflicts', 0)}",
                     ])
@@ -295,47 +365,52 @@ class LabWindow(QMainWindow):
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
-        primary_state = next(
-            (state for state in statuses.values() if state.get("role") == "primary"),
-            None,
-        )
-        replica_state = next(
-            (state for state in statuses.values() if state.get("role") == "replica"),
-            None,
-        )
-        primary_api = (primary_state or {}).get("api") or {}
-        replica_api = (replica_state or {}).get("api") or {}
-        pending_events = (
-            int(primary_api.get("outbox_events", 0))
-            + int(replica_api.get("outbox_events", 0))
-        )
-        conflicts = (
-            int(primary_api.get("sync_conflicts", 0))
-            + int(replica_api.get("sync_conflicts", 0))
-        )
+        pc1_api = (statuses.get(1) or {}).get("api") or {}
+        pc2_api = (statuses.get(2) or {}).get("api") or {}
+        pending_events = int(pc1_api.get("outbox_events", 0)) + int(pc2_api.get("outbox_events", 0))
+        conflicts = int(pc1_api.get("sync_conflicts", 0)) + int(pc2_api.get("sync_conflicts", 0))
         content_matches = bool(comparison) and equal_tables == len(comparison)
+        paired = (
+            statuses.get(1, {}).get("role") in {"primary", "replica"}
+            and statuses.get(2, {}).get("role") in {"primary", "replica"}
+            and bool(pc1_api.get("paired"))
+            and bool(pc2_api.get("paired"))
+        )
+        cursors_match = (
+            int(pc1_api.get("last_applied_sequence", -1))
+                == int(pc2_api.get("latest_local_sequence", -2))
+            and int(pc2_api.get("last_applied_sequence", -1))
+                == int(pc1_api.get("latest_local_sequence", -2))
+        )
         fully_synced = (
             self.manager.network_enabled
+            and paired
             and content_matches
-            and bool(primary_api and replica_api)
-            and bool(primary_api.get("peer_online"))
-            and bool(replica_api.get("peer_online"))
-            and int(primary_api.get("outbox_events", 0)) == 0
-            and int(replica_api.get("outbox_events", 0)) == 0
-            and int(primary_api.get("sync_conflicts", 0)) == 0
-            and int(replica_api.get("sync_conflicts", 0)) == 0
-            and bool(replica_api.get("bootstrap_complete"))
-            and not primary_api.get("last_error")
-            and not replica_api.get("last_error")
-            and int(replica_api.get("last_applied_sequence", -1))
-                == int(primary_api.get("latest_local_sequence", -2))
+            and bool(pc1_api and pc2_api)
+            and bool(pc1_api.get("peer_online"))
+            and bool(pc2_api.get("peer_online"))
+            and int(pc1_api.get("outbox_events", 0)) == 0
+            and int(pc2_api.get("outbox_events", 0)) == 0
+            and int(pc1_api.get("sync_conflicts", 0)) == 0
+            and int(pc2_api.get("sync_conflicts", 0)) == 0
+            and bool(pc1_api.get("bootstrap_complete"))
+            and bool(pc2_api.get("bootstrap_complete"))
+            and cursors_match
+            and not pc1_api.get("last_error")
+            and not pc2_api.get("last_error")
         )
 
         if self.manager.proxy is None:
             self.overall_label.setText("Estado: sin escenario activo")
+        elif not paired:
+            self.overall_label.setText(
+                f"Estado: esperando emparejamiento PIN · "
+                f"PC1 {self.manager.center_ips[1]}:7085 · "
+                f"PC2 {self.manager.center_ips[2]}:7085"
+            )
         elif not self.manager.network_enabled:
             self.overall_label.setText(
-                f"Estado: enlace entre nodos interrumpido · "
+                f"Estado: enlace entre centros interrumpido · "
                 f"{equal_tables}/{len(comparison)} tablas idénticas"
             )
         elif fully_synced:
@@ -353,40 +428,23 @@ class LabWindow(QMainWindow):
         if self._busy:
             return
 
+        scenario_started = self.manager.proxy is not None
+        both_running = self.manager.is_running(1) and self.manager.is_running(2)
+        self.check_ips_button.setEnabled(scenario_started)
+        self.pair_button.setEnabled(scenario_started and both_running and not paired)
+        self.forget_pairing_button.setEnabled(scenario_started and paired)
+        self.pc1_ip_input.setEnabled(not scenario_started)
+        self.pc2_ip_input.setEnabled(not scenario_started)
+        self.pairing_pin_input.setEnabled(scenario_started and not paired)
         self.seed_button.setEnabled(
             self.manager.active_primary_index is not None
-            and self.manager.is_running(self.manager.active_primary_index)
+            and any(self.manager.is_running(index) for index in (1, 2))
         )
         self.offline_registration_button.setEnabled(
-            self.manager.proxy is not None
-            and self.manager.network_enabled
-            and self.manager.active_primary_index is not None
-            and self.manager.is_running(self.manager.active_primary_index)
-            and any(state.get("role") == "replica" for state in statuses.values())
+            scenario_started and self.manager.network_enabled and paired and both_running
         )
-        self.cut_button.setEnabled(self.manager.proxy is not None and self.manager.network_enabled)
-        self.restore_button.setEnabled(self.manager.proxy is not None and not self.manager.network_enabled)
-        # La caída puede simularse deteniendo el proceso principal o cortando
-        # la red. En ambos casos la réplica debe poder iniciar la promoción.
-        self.promote_button.setEnabled(
-            self.manager.proxy is not None
-            and self.manager.active_primary_index is not None
-            and self.manager.isolated_primary_index is None
-            and any(
-                state.get("role") == "replica" and state.get("running")
-                for state in statuses.values()
-            )
-            and any(
-                state.get("role") == "primary"
-                for state in statuses.values()
-            )
-        )
-        self.rejoin_button.setEnabled(
-            self.manager.proxy is not None
-            and self.manager.active_primary_index is not None
-            and self.manager.isolated_primary_index is not None
-            and not self.manager.is_running(self.manager.isolated_primary_index)
-        )
+        self.cut_button.setEnabled(scenario_started and self.manager.network_enabled)
+        self.restore_button.setEnabled(scenario_started and not self.manager.network_enabled)
 
     def closeEvent(self, event):
         self.refresh_timer.stop()
