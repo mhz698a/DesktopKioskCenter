@@ -509,6 +509,8 @@ class SyncSettingsDialog(QDialog):
             )
             response.raise_for_status()
             remote_status = response.json()
+            if not isinstance(remote_status, dict):
+                raise ValueError("El otro centro devolvió una respuesta de estado no válida.")
         except Exception as exc:
             QMessageBox.warning(
                 self,
@@ -522,8 +524,16 @@ class SyncSettingsDialog(QDialog):
         remote_node_id = str(remote_status.get("node_id") or "")
         remote_peer_id = str(remote_status.get("peer_node_id") or "")
         remote_cluster_id = str(remote_status.get("cluster_id") or "")
-        remote_epoch = int(remote_status.get("epoch", 0))
-        local_epoch = int(config.get("epoch", 1))
+        try:
+            remote_epoch = int(remote_status.get("epoch", 0))
+            local_epoch = int(config.get("epoch", 1))
+        except (TypeError, ValueError):
+            QMessageBox.warning(
+                self,
+                "Estado del otro centro no válido",
+                "No se pudo verificar la autoridad del otro centro. No se modificó esta instalación.",
+            )
+            return
 
         if (
             remote_role == "primary"
@@ -599,9 +609,12 @@ class SyncSettingsDialog(QDialog):
             self,
             "Centro principal activo",
             "Este equipo asumió la operación como centro principal.\n\n"
-            f"Generación de autoridad: {result['epoch']}.\n"
+            f"Generación de autoridad: {result['epoch']}.\n\n"
+            "En Equipos, ejecuta «Enviar IP a todas las PCs» para que los kioscos utilicen "
+            "este centro como principal y conserven el otro como secundario. No cambies "
+            "manualmente las direcciones de los kioscos.\n\n"
             "No permitas que el centro anterior atienda registros. Cuando vuelva a estar "
-            "disponible, sincronízalo desde este centro para dejarlo como respaldo.",
+            "disponible, compruébalo desde su panel y sincronízalo con el centro activo.",
         )
         self.refresh_status()
 
