@@ -279,19 +279,59 @@ class LabWindow(QMainWindow):
             for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
 
+        primary_state = next(
+            (state for state in statuses.values() if state.get("role") == "primary"),
+            None,
+        )
+        replica_state = next(
+            (state for state in statuses.values() if state.get("role") == "replica"),
+            None,
+        )
+        primary_api = (primary_state or {}).get("api") or {}
+        replica_api = (replica_state or {}).get("api") or {}
+        pending_events = (
+            int(primary_api.get("outbox_events", 0))
+            + int(replica_api.get("outbox_events", 0))
+        )
+        conflicts = (
+            int(primary_api.get("sync_conflicts", 0))
+            + int(replica_api.get("sync_conflicts", 0))
+        )
+        content_matches = bool(comparison) and equal_tables == len(comparison)
+        fully_synced = (
+            self.manager.network_enabled
+            and content_matches
+            and bool(primary_api and replica_api)
+            and bool(primary_api.get("peer_online"))
+            and bool(replica_api.get("peer_online"))
+            and int(primary_api.get("outbox_events", 0)) == 0
+            and int(replica_api.get("outbox_events", 0)) == 0
+            and int(primary_api.get("sync_conflicts", 0)) == 0
+            and int(replica_api.get("sync_conflicts", 0)) == 0
+            and bool(replica_api.get("bootstrap_complete"))
+            and not primary_api.get("last_error")
+            and not replica_api.get("last_error")
+            and int(replica_api.get("last_applied_sequence", -1))
+                == int(primary_api.get("latest_local_sequence", -2))
+        )
+
         if self.manager.proxy is None:
             self.overall_label.setText("Estado: sin escenario activo")
         elif not self.manager.network_enabled:
             self.overall_label.setText(
-                f"Estado: enlace entre nodos interrumpido · {equal_tables}/{len(comparison)} tablas idénticas"
+                f"Estado: enlace entre nodos interrumpido · "
+                f"{equal_tables}/{len(comparison)} tablas idénticas"
             )
-        elif comparison and equal_tables == len(comparison):
+        elif fully_synced:
             self.overall_label.setText(
-                f"Estado: contenido replicado idéntico · {equal_tables}/{len(comparison)} tablas"
+                f"Estado: al día · {equal_tables}/{len(comparison)} tablas idénticas · "
+                "0 eventos pendientes · 0 conflictos"
             )
         else:
             self.overall_label.setText(
-                f"Estado: sincronización pendiente o divergencia · {equal_tables}/{len(comparison)} tablas idénticas"
+                f"Estado: sincronización pendiente o divergencia · "
+                f"{equal_tables}/{len(comparison)} tablas idénticas · "
+                f"{pending_events} eventos pendientes · {conflicts} conflictos"
             )
 
         if self._busy:
