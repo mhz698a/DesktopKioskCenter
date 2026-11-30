@@ -261,7 +261,7 @@ class SyncEngineTests(unittest.TestCase):
 
 
     def test_former_primary_rejoins_from_higher_epoch_promoted_peer(self):
-        import requests
+        import sys
         from unittest.mock import Mock, patch
 
         config_path = Path(self.temp_dir.name) / "former-primary-sync.json"
@@ -315,9 +315,11 @@ class SyncEngineTests(unittest.TestCase):
         snapshot_response = Mock(status_code=200)
         snapshot_response.json.return_value = snapshot
 
+        mock_requests = Mock()
+        mock_requests.get.return_value = status_response
+        mock_requests.post.return_value = snapshot_response
         with patch("sync_engine.check_primary_reachable", return_value="http://192.168.1.12:7085"), \
-             patch.object(requests, "get", return_value=status_response), \
-             patch.object(requests, "post", return_value=snapshot_response):
+             patch.dict(sys.modules, {"requests": mock_requests}):
             result = rejoin_as_replica(
                 self.replica,
                 "http://192.168.1.12:7085",
@@ -336,7 +338,7 @@ class SyncEngineTests(unittest.TestCase):
         )
 
     def test_rejoin_rejects_peer_that_is_not_the_authoritative_primary(self):
-        import requests
+        import sys
         from unittest.mock import Mock, patch
 
         config_path = Path(self.temp_dir.name) / "former-primary-invalid-peer.json"
@@ -359,16 +361,17 @@ class SyncEngineTests(unittest.TestCase):
             "epoch": 2,
         }
 
+        mock_requests = Mock()
+        mock_requests.get.return_value = status_response
         with patch("sync_engine.check_primary_reachable", return_value="http://192.168.1.12:7085"), \
-             patch.object(requests, "get", return_value=status_response), \
-             patch.object(requests, "post") as post:
+             patch.dict(sys.modules, {"requests": mock_requests}):
             with self.assertRaisesRegex(ValueError, "no tiene autoridad principal"):
                 rejoin_as_replica(
                     self.replica,
                     "http://192.168.1.12:7085",
                     config_path,
                 )
-            post.assert_not_called()
+            mock_requests.post.assert_not_called()
 
     def test_replica_can_be_promoted_offline_after_confirmed_sync(self):
         config_path = Path(self.temp_dir.name) / "replica-sync.json"
