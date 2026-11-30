@@ -378,10 +378,9 @@ class SyncSettingsDialog(QDialog):
             self,
             "Centro principal configurado",
             "Esta computadora es el centro principal. En la otra computadora selecciona "
-            "la opción para vincularla a un centro principal existente e introduce:\\n\\n"
-            f"Dirección IP: {local_ip}\\n"
-            f"Puerto del servicio: {CENTER_PORT} (fijo)\\n"
-            f"Código de vinculación: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\\n\\n"
+            "la opción para vincularla a un centro principal existente e introduce:\n\n"
+            f"Dirección IP: {local_ip}\n"
+            f"Código de vinculación: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\n\n"
             "El código vence en cinco minutos y solo puede utilizarse una vez.",
         )
         self.refresh_status()
@@ -428,8 +427,8 @@ class SyncSettingsDialog(QDialog):
             QMessageBox.critical(
                 self,
                 "El centro principal no está disponible",
-                f"No se pudo contactar con {primary_ip} en el puerto fijo {CENTER_PORT}.\\n\\n"
-                f"{exc}\\n\\nComprueba que DesktopKioskCenter esté abierto y que "
+                f"No se pudo contactar con {primary_ip} en el puerto fijo {CENTER_PORT}.\n\n"
+                f"{exc}\n\nComprueba que DesktopKioskCenter esté abierto y que "
                 "el Firewall de Windows permita el servicio en la red local.",
             )
             return
@@ -514,7 +513,7 @@ class SyncSettingsDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "No se pudo comprobar el otro centro",
-                f"No se pudo consultar el centro emparejado en el puerto {CENTER_PORT}.\\n\\n{exc}",
+                f"No se pudo consultar el centro emparejado en el puerto {CENTER_PORT}.\n\n{exc}",
             )
             self.refresh_status()
             return
@@ -577,12 +576,12 @@ class SyncSettingsDialog(QDialog):
         answer = QMessageBox.warning(
             self,
             "Asumir la operación",
-            "Este equipo pasará a ser el centro principal y recibirá los registros nuevos.\\n\\n"
+            "Este equipo pasará a ser el centro principal y recibirá los registros nuevos.\n\n"
             f"Última sincronización confirmada: {last_sync_text} "
-            f"(hace {age_seconds} segundos).\\n\\n"
+            f"(hace {age_seconds} segundos).\n\n"
             "Puede faltar información registrada después de esa sincronización. "
             "El centro anterior debe permanecer sin atender a los kioscos hasta que se sincronice "
-            "con este equipo.\\n\\n¿Continuar?",
+            "con este equipo.\n\n¿Continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -599,8 +598,8 @@ class SyncSettingsDialog(QDialog):
         QMessageBox.information(
             self,
             "Centro principal activo",
-            "Este equipo asumió la operación como centro principal.\\n\\n"
-            f"Generación de autoridad: {result['epoch']}.\\n"
+            "Este equipo asumió la operación como centro principal.\n\n"
+            f"Generación de autoridad: {result['epoch']}.\n"
             "No permitas que el centro anterior atienda registros. Cuando vuelva a estar "
             "disponible, sincronízalo desde este centro para dejarlo como respaldo.",
         )
@@ -635,9 +634,9 @@ class SyncSettingsDialog(QDialog):
             self,
             "Sincronizar con el centro activo",
             "La información local de este equipo será sustituida por la copia vigente "
-            "del centro activo. Antes se creará un respaldo automático de la base local.\\n\\n"
+            "del centro activo. Antes se creará un respaldo automático de la base local.\n\n"
             "No utilices esta computadora para registrar usuarios ni atender kioscos "
-            "durante la sincronización.\\n\\n¿Continuar?",
+            "durante la sincronización.\n\n¿Continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -660,7 +659,7 @@ class SyncSettingsDialog(QDialog):
             "Centro sincronizado",
             "Este equipo quedó configurado como centro de respaldo. "
             "Su base local se actualizó desde el centro activo y el respaldo anterior "
-            "se conservó en:\\n\\n"
+            "se conservó en:\n\n"
             f"{result['backup_path']}",
         )
         self._action_mode = None
