@@ -177,10 +177,16 @@ class SyncSettingsDialog(QDialog):
                     "La base local se respaldará antes de sustituirse."
                 )
                 self._set_action("Sincronizar con el centro activo", "rejoin", True)
+            elif status.get("peer_online"):
+                hint = (
+                    "El centro de respaldo está conectado y recibe los cambios automáticamente. "
+                    "No se requiere ninguna acción."
+                )
+                self._set_action("", None, False)
             else:
                 hint = (
-                    "Comprueba el centro emparejado. Solo se ofrecerá sincronizar este equipo "
-                    "cuando se confirme que el otro centro tiene una autoridad más reciente."
+                    "El centro de respaldo no está respondiendo. Comprueba si el otro equipo "
+                    "está disponible y si tiene una autoridad más reciente."
                 )
                 self._set_action("Comprobar centro emparejado", "check_peer", True)
 
