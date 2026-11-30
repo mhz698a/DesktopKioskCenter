@@ -617,10 +617,85 @@ class EquipmentBackend(QObject):
         except (TypeError, ValueError):
             return None
 
-    def poll_status(self):
-        """Lee los estados persistidos por heartbeat; no consulta cada PC directamente."""
+    def refresh_managed_kiosks(self):
+        """Actualiza la lista local cuando otro centro la modifica mediante replicación."""
         if self._closing:
             return
+
+        try:
+            stored = self.database.list_managed_kiosks()
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "No se pudo actualizar la lista de equipos desde SQLite."
+            )
+            return
+
+        def signature(items):
+            return tuple(
+                (
+                    str(item.get("id") or ""),
+                    str(item.get("name") or ""),
+                    str(item.get("host") or ""),
+                    int(item.get("port", 7085)),
+                    str(item.get("token") or ""),
+                )
+                for item in items
+            )
+
+        if signature(stored) == signature([asdict(kiosk) for kiosk in self.kiosks]):
+            return
+
+        previous_by_id = {str(kiosk.id): kiosk for kiosk in self.kiosks}
+        selected_id = (
+            str(self.kiosks[self.selected_index].id)
+            if self.selected_index is not None
+            and 0 <= self.selected_index < len(self.kiosks)
+            else None
+        )
+        previous_selected = previous_by_id.get(selected_id) if selected_id else None
+        try:
+            editor_name, editor_host = self.view.get_editor_values()
+            editor_is_clean = bool(
+                previous_selected
+                and editor_name == previous_selected.name
+                and editor_host == previous_selected.host
+            )
+        except Exception:
+            editor_is_clean = False
+
+        refreshed = []
+        for item in stored:
+            kiosk = Kiosk(**item)
+            previous = previous_by_id.get(str(kiosk.id))
+            if previous is not None:
+                kiosk.state = previous.state
+                kiosk.locked_seconds = previous.locked_seconds
+            refreshed.append(kiosk)
+
+        self.kiosks = refreshed
+        selected_index = next(
+            (
+                index for index, kiosk in enumerate(self.kiosks)
+                if selected_id and str(kiosk.id) == selected_id
+            ),
+            None,
+        )
+        self.selected_index = selected_index
+        self.view.set_equipment_rows(self.kiosks, selected_index)
+
+        if selected_id and selected_index is None:
+            self.view.set_editor_enabled(False)
+            self.view.clear_editor()
+        elif selected_index is not None and editor_is_clean:
+            self.view.set_editor_values(self.kiosks[selected_index])
+
+    def poll_status(self):
+        """Actualiza la lista replicada y lee estados persistidos por heartbeat."""
+        if self._closing:
+            return
+
+        self.refresh_managed_kiosks()
 
         try:
             heartbeat_by_ip = {
