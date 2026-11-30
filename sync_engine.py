@@ -22,18 +22,51 @@ from user_catalogs import EXTERNAL_USER_TYPE_DEFAULTS, FACULTY_DEFAULTS, UNIVERS
 
 logger = logging.getLogger(__name__)
 
+SYNC_UID_TABLES = (
+    "internal_students", "internal_staff", "external_users", "faculties",
+    "external_user_types", "universities", "received_logins", "access_logs",
+)
+
+# Logical keys are independent of each SQLite file's local integer row IDs.
+# This prevents two centres inserting local id=1 and overwriting each other.
 SYNC_TABLES = {
-    "internal_students": ("id", ("id", "nombres", "apellidos", "facultad", "expediente", "email", "created_at")),
-    "internal_staff": ("id", ("id", "nombres", "apellidos", "facultad", "numero_empleado", "email", "tipo_usuario", "created_at")),
-    "external_users": ("id", ("id", "nombres", "apellidos", "email", "tipo_usuario", "universidad", "created_at")),
-    "faculties": ("id", ("id", "name")),
-    "external_user_types": ("id", ("id", "name", "requires_university")),
-    "universities": ("id", ("id", "name")),
+    "internal_students": ("sync_uid", ("sync_uid", "nombres", "apellidos", "facultad", "expediente", "email", "created_at")),
+    "internal_staff": ("sync_uid", ("sync_uid", "nombres", "apellidos", "facultad", "numero_empleado", "email", "tipo_usuario", "created_at")),
+    "external_users": ("sync_uid", ("sync_uid", "nombres", "apellidos", "email", "tipo_usuario", "universidad", "created_at")),
+    "faculties": ("sync_uid", ("sync_uid", "name")),
+    "external_user_types": ("sync_uid", ("sync_uid", "name", "requires_university")),
+    "universities": ("sync_uid", ("sync_uid", "name")),
     "kiosk_status_codes": ("status_code", ("status_code", "label")),
     "managed_kiosks": ("id", ("id", "name", "host", "port", "token", "sort_order")),
-    "received_logins": ("id", ("id", "received_at", "kiosk_name", "client_ip", "identifier", "user_type", "action", "result", "message", "request_id")),
-    "access_logs": ("id", ("id", "accessed_at", "kiosk_name", "nombres", "apellidos", "expediente", "facultad", "universidad_externa", "tipo_usuario", "request_id")),
+    "received_logins": ("sync_uid", ("sync_uid", "received_at", "kiosk_name", "client_ip", "identifier", "user_type", "action", "result", "message", "request_id")),
+    "access_logs": ("sync_uid", ("sync_uid", "accessed_at", "kiosk_name", "nombres", "apellidos", "expediente", "facultad", "universidad_externa", "tipo_usuario", "request_id")),
 }
+
+
+def _stable_sync_uid(entity: str, row: dict[str, Any]) -> str:
+    """Returns a deterministic logical identity for records with natural keys."""
+    value = row or {}
+    if entity == "internal_students":
+        identity = str(value.get("email") or value.get("expediente") or value.get("id") or "").strip().casefold()
+    elif entity == "internal_staff":
+        identity = str(value.get("email") or value.get("numero_empleado") or value.get("id") or "").strip().casefold()
+    elif entity == "external_users":
+        identity = str(value.get("email") or value.get("id") or "").strip().casefold()
+    elif entity == "faculties":
+        identity = str(value.get("name") or value.get("id") or "").strip().casefold()
+    elif entity == "external_user_types":
+        identity = str(value.get("name") or value.get("id") or "").strip().casefold()
+    elif entity == "universities":
+        identity = str(value.get("name") or value.get("id") or "").strip().casefold()
+    elif entity in {"received_logins", "access_logs"}:
+        request_id = str(value.get("request_id") or "").strip()
+        identity = "request:" + request_id.casefold() if request_id else "legacy:" + str(value.get("id") or "")
+    else:
+        identity = str(value.get("id") or value.get("status_code") or "").strip()
+    return f"{entity}:{identity}"
+
+
+
 
 REMOTE_WRITE_METHODS = frozenset({
     "update_kiosk_status_label", "replace_managed_kiosks",
@@ -309,11 +342,15 @@ def _signed_headers(config: dict[str, Any], method: str, path: str, body: bytes)
 
 
 def verify_sync_request(request, config: dict[str, Any], database) -> bool:
-    """Authenticates a peer request and rejects stale or replayed nonces."""
-    if config.get("role") != "primary" or not config.get("shared_secret"):
+    """Authenticates the paired peer regardless of which centre is querying."""
+    if config.get("role") not in {"primary", "replica"} or not config.get("shared_secret"):
         return False
+    if config.get("role") == "primary":
+        expected_peer_id = str(config.get("peer_node_id") or "")
+    else:
+        expected_peer_id = str(config.get("primary_node_id") or "")
     node_id = str(request.headers.get("X-Sync-Node") or "")
-    if not node_id or node_id != str(config.get("peer_node_id") or ""):
+    if not expected_peer_id or node_id != expected_peer_id:
         return False
     timestamp = str(request.headers.get("X-Sync-Timestamp") or "")
     nonce = str(request.headers.get("X-Sync-Nonce") or "")
@@ -326,16 +363,13 @@ def verify_sync_request(request, config: dict[str, Any], database) -> bool:
         return False
     body = request.get_data(cache=True)
     digest = hashlib.sha256(body).hexdigest()
-    canonical = f"{timestamp}\n{nonce}\n{request.method.upper()}\n{request.path}\n{digest}"
+    canonical = f"{timestamp}\\n{nonce}\\n{request.method.upper()}\\n{request.path}\\n{digest}"
     expected = hmac.new(str(config["shared_secret"]).encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, supplied):
         return False
     try:
         with database.connection() as connection:
-            connection.execute(
-                "DELETE FROM sync_nonces WHERE created_at < ?",
-                (time.time() - 86400,),
-            )
+            connection.execute("DELETE FROM sync_nonces WHERE created_at < ?", (time.time() - 86400,))
             connection.execute(
                 "INSERT INTO sync_nonces (node_id, nonce, created_at) VALUES (?, ?, ?)",
                 (node_id, nonce, time.time()),
@@ -346,7 +380,19 @@ def verify_sync_request(request, config: dict[str, Any], database) -> bool:
 
 
 def install_sync_schema(database, config_path: Path | str | None = None) -> None:
-    """Creates the durable event journal and row triggers after legacy migrations."""
+    """Installs a bidirectional, local-first event journal with deterministic versions."""
+    config = load_sync_config(config_path)
+    node_id = str(config.get("node_id") or "local")
+    uid_sql = {
+        "internal_students": "CASE WHEN TRIM(COALESCE(NEW.email,''))<>'' THEN 'internal_students:'||lower(trim(NEW.email)) ELSE 'internal_students:'||lower(trim(NEW.expediente)) END",
+        "internal_staff": "CASE WHEN TRIM(COALESCE(NEW.email,''))<>'' THEN 'internal_staff:'||lower(trim(NEW.email)) ELSE 'internal_staff:'||lower(trim(NEW.numero_empleado)) END",
+        "external_users": "'external_users:'||lower(trim(NEW.email))",
+        "faculties": "'faculties:'||lower(trim(NEW.name))",
+        "external_user_types": "'external_user_types:'||lower(trim(NEW.name))",
+        "universities": "'universities:'||lower(trim(NEW.name))",
+        "received_logins": "CASE WHEN TRIM(COALESCE(NEW.request_id,''))<>'' THEN 'received_logins:request:'||lower(trim(NEW.request_id)) ELSE 'received_logins:'||(SELECT value FROM sync_meta WHERE key='node_id')||':'||lower(hex(randomblob(16))) END",
+        "access_logs": "CASE WHEN TRIM(COALESCE(NEW.request_id,''))<>'' THEN 'access_logs:request:'||lower(trim(NEW.request_id)) ELSE 'access_logs:'||(SELECT value FROM sync_meta WHERE key='node_id')||':'||lower(hex(randomblob(16))) END",
+    }
     with database.connection() as connection:
         connection.executescript(
             """
@@ -362,6 +408,7 @@ def install_sync_schema(database, config_path: Path | str | None = None) -> None
                 operation TEXT NOT NULL CHECK(operation IN ('insert', 'update', 'delete')),
                 record_key TEXT NOT NULL,
                 payload TEXT NOT NULL,
+                logical_clock INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
             );
             CREATE INDEX IF NOT EXISTS idx_sync_outbox_created ON sync_outbox(created_at);
@@ -388,57 +435,166 @@ def install_sync_schema(database, config_path: Path | str | None = None) -> None
                 record_key TEXT NOT NULL,
                 reason TEXT NOT NULL,
                 detected_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-                resolved_at TEXT
+                resolved_at TEXT,
+                payload TEXT NOT NULL DEFAULT '',
+                source_node_id TEXT NOT NULL DEFAULT '',
+                logical_clock INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS sync_record_versions (
+                entity TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                logical_clock INTEGER NOT NULL DEFAULT 0,
+                source_node_id TEXT NOT NULL DEFAULT '',
+                event_id TEXT NOT NULL DEFAULT '',
+                deleted INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(entity, record_key)
             );
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('apply_remote', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sequence', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('bootstrap_complete', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_sync_at', '0');
             INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('last_error', '');
+            INSERT OR IGNORE INTO sync_meta(key, value) VALUES ('logical_clock', '0');
             """
         )
-        for table, (primary_key, columns) in SYNC_TABLES.items():
-            table_literal = table.replace("'", "''")
+        outbox_columns = {row["name"] for row in connection.execute("PRAGMA table_info(sync_outbox)")}
+        if "logical_clock" not in outbox_columns:
+            connection.execute("ALTER TABLE sync_outbox ADD COLUMN logical_clock INTEGER NOT NULL DEFAULT 0")
+        conflict_columns = {row["name"] for row in connection.execute("PRAGMA table_info(sync_conflicts)")}
+        for column, declaration in (
+            ("payload", "TEXT NOT NULL DEFAULT ''"),
+            ("source_node_id", "TEXT NOT NULL DEFAULT ''"),
+            ("logical_clock", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in conflict_columns:
+                connection.execute(f"ALTER TABLE sync_conflicts ADD COLUMN {column} {declaration}")
+
+        for table in SYNC_UID_TABLES:
+            columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+            if "sync_uid" not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN sync_uid TEXT NOT NULL DEFAULT ''")
+            rows = connection.execute(f"SELECT * FROM {table}").fetchall()
+            for row in rows:
+                values = dict(row)
+                if not str(values.get("sync_uid") or "").strip():
+                    uid = _stable_sync_uid(table, values)
+                    connection.execute(f"UPDATE {table} SET sync_uid=? WHERE id=?", (uid, values["id"]))
+            connection.execute(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_sync_uid ON {table}(sync_uid)"
+            )
+
+        # Convert queued events created by the older one-way protocol.
+        for row in connection.execute(
+            "SELECT sequence, entity, record_key, payload FROM sync_outbox ORDER BY sequence"
+        ).fetchall():
+            entity = str(row["entity"])
+            try:
+                payload = json.loads(row["payload"])
+            except (TypeError, ValueError):
+                continue
+            if entity in SYNC_UID_TABLES:
+                uid = str(payload.get("sync_uid") or _stable_sync_uid(entity, payload))
+                payload["sync_uid"] = uid
+                payload.pop("id", None)
+                connection.execute(
+                    "UPDATE sync_outbox SET record_key=?, payload=?, logical_clock=0 WHERE sequence=?",
+                    (uid, json.dumps(payload, ensure_ascii=False), int(row["sequence"])),
+                )
+            else:
+                connection.execute(
+                    "UPDATE sync_outbox SET logical_clock=0 WHERE sequence=?",
+                    (int(row["sequence"]),),
+                )
+
+        connection.execute("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('node_id', ?)", (node_id,))
+
+        # Seed baseline versions. Subsequent local writes advance a Lamport clock;
+        # the node id breaks ties for simultaneous writes and makes both replicas converge.
+        for entity, (primary_key, columns) in SYNC_TABLES.items():
+            for row in connection.execute(f"SELECT {', '.join(columns)} FROM {entity}").fetchall():
+                record_key = str(row[primary_key])
+                connection.execute(
+                    """INSERT OR IGNORE INTO sync_record_versions
+                       (entity, record_key, logical_clock, source_node_id, event_id, deleted)
+                       VALUES (?, ?, 0, '', '', 0)""",
+                    (entity, record_key),
+                )
+
+        for entity, (primary_key, columns) in SYNC_TABLES.items():
+            connection.executescript(
+                f"""
+                DROP TRIGGER IF EXISTS trg_sync_{entity}_insert;
+                DROP TRIGGER IF EXISTS trg_sync_{entity}_update;
+                DROP TRIGGER IF EXISTS trg_sync_{entity}_delete;
+                """
+            )
+            is_uid_table = entity in SYNC_UID_TABLES
+            local_pk = "id" if is_uid_table else primary_key
+            insert_uid = (
+                f"UPDATE {entity} SET sync_uid={uid_sql[entity]} "
+                f"WHERE id=NEW.id AND COALESCE(sync_uid,'')='';"
+                if is_uid_table else ""
+            )
             key_new = f"CAST(NEW.{primary_key} AS TEXT)"
             key_old = f"CAST(OLD.{primary_key} AS TEXT)"
-            payload_new = ", ".join(f"'{column}', NEW.{column}" for column in columns)
-            payload_old = ", ".join(f"'{column}', OLD.{column}" for column in columns)
+            new_payload = ", ".join(f"'{column}', {column}" for column in columns)
+            old_payload = ", ".join(f"'{column}', OLD.{column}" for column in columns)
+            row_new_payload = ", ".join(f"'{column}', {column}" for column in columns)
             guard = "COALESCE((SELECT value FROM sync_meta WHERE key='apply_remote'), '0') <> '1'"
-            connection.executescript(f"""
-                CREATE TRIGGER IF NOT EXISTS trg_sync_{table}_insert
-                AFTER INSERT ON {table}
+            row_key_select = f"CAST({primary_key} AS TEXT)"
+            connection.executescript(
+                f"""
+                CREATE TRIGGER trg_sync_{entity}_insert
+                AFTER INSERT ON {entity}
                 WHEN {guard}
                 BEGIN
-                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload)
-                    VALUES(lower(hex(randomblob(16))),
-                        COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
-                        '{table_literal}', 'insert', {key_new}, json_object({payload_new}));
+                    {insert_uid}
+                    UPDATE sync_meta SET value=CAST(value AS INTEGER)+1 WHERE key='logical_clock';
+                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload, logical_clock)
+                    SELECT lower(hex(randomblob(16))),
+                           COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
+                           '{entity}', 'insert', {row_key_select},
+                           json_object({row_new_payload}),
+                           CAST((SELECT value FROM sync_meta WHERE key='logical_clock') AS INTEGER)
+                    FROM {entity} WHERE {local_pk}=NEW.{local_pk};
+                    INSERT OR REPLACE INTO sync_record_versions
+                    SELECT '{entity}', record_key, logical_clock, source_node_id, event_id, 0
+                    FROM sync_outbox WHERE sequence=last_insert_rowid();
                 END;
 
-                CREATE TRIGGER IF NOT EXISTS trg_sync_{table}_update
-                AFTER UPDATE ON {table}
-                WHEN {guard}
+                CREATE TRIGGER trg_sync_{entity}_update
+                AFTER UPDATE ON {entity}
+                WHEN {guard} AND OLD.{primary_key} IS NEW.{primary_key}
                 BEGIN
-                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload)
+                    UPDATE sync_meta SET value=CAST(value AS INTEGER)+1 WHERE key='logical_clock';
+                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload, logical_clock)
                     VALUES(lower(hex(randomblob(16))),
-                        COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
-                        '{table_literal}', 'update', {key_new}, json_object({payload_new}));
+                           COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
+                           '{entity}', 'update', {key_new},
+                           json_object({new_payload}),
+                           CAST((SELECT value FROM sync_meta WHERE key='logical_clock') AS INTEGER));
+                    INSERT OR REPLACE INTO sync_record_versions
+                    SELECT '{entity}', record_key, logical_clock, source_node_id, event_id, 0
+                    FROM sync_outbox WHERE sequence=last_insert_rowid();
                 END;
 
-                CREATE TRIGGER IF NOT EXISTS trg_sync_{table}_delete
-                AFTER DELETE ON {table}
+                CREATE TRIGGER trg_sync_{entity}_delete
+                AFTER DELETE ON {entity}
                 WHEN {guard}
                 BEGIN
-                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload)
+                    UPDATE sync_meta SET value=CAST(value AS INTEGER)+1 WHERE key='logical_clock';
+                    INSERT INTO sync_outbox(event_id, source_node_id, entity, operation, record_key, payload, logical_clock)
                     VALUES(lower(hex(randomblob(16))),
-                        COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
-                        '{table_literal}', 'delete', {key_old}, json_object({payload_old}));
+                           COALESCE((SELECT value FROM sync_meta WHERE key='node_id'), 'local'),
+                           '{entity}', 'delete', {key_old},
+                           json_object({old_payload}),
+                           CAST((SELECT value FROM sync_meta WHERE key='logical_clock') AS INTEGER));
+                    INSERT OR REPLACE INTO sync_record_versions
+                    SELECT '{entity}', record_key, logical_clock, source_node_id, event_id, 1
+                    FROM sync_outbox WHERE sequence=last_insert_rowid();
                 END;
-            """)
-        connection.execute(
-            "INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('node_id', ?)",
-            (str(load_sync_config(config_path).get("node_id", "local")),),
-        )
+                """
+            )
 
 
 class SyncEngine:
@@ -453,74 +609,67 @@ class SyncEngine:
         self.config.update(config)
         role = str(config.get("role", "standalone"))
         node_id = str(config.get("node_id", ""))
-        peer_node_id = str(config.get("peer_node_id") or config.get("primary_node_id") or "")
+        peer_node_id = (
+            str(config.get("peer_node_id") or "")
+            if role == "primary"
+            else str(config.get("primary_node_id") or "")
+            if role == "replica"
+            else ""
+        )
+        peer_url = (
+            str(config.get("peer_url") or "")
+            if role == "primary"
+            else str(config.get("primary_url") or "")
+            if role == "replica"
+            else ""
+        )
         now = time.time()
-
         with self.database.connection() as connection:
-            latest_row = connection.execute(
-                "SELECT COALESCE(MAX(sequence), 0) AS value FROM sync_outbox"
-            ).fetchone()
-            local_outbox_count = connection.execute(
-                "SELECT COUNT(*) FROM sync_outbox"
+            latest_row = connection.execute("SELECT COALESCE(MAX(sequence), 0) AS value FROM sync_outbox").fetchone()
+            conflict_count = connection.execute(
+                "SELECT COUNT(*) FROM sync_conflicts WHERE resolved_at IS NULL"
             ).fetchone()[0]
-            sync_conflict_count = connection.execute(
-                "SELECT COUNT(*) FROM sync_conflicts"
-            ).fetchone()[0]
-            last_row = connection.execute(
-                "SELECT value FROM sync_meta WHERE key='last_sequence'"
-            ).fetchone()
-            sync_at_row = connection.execute(
-                "SELECT value FROM sync_meta WHERE key='last_sync_at'"
-            ).fetchone()
-            error_row = connection.execute(
-                "SELECT value FROM sync_meta WHERE key='last_error'"
-            ).fetchone()
-            peer_row = None
-            if role == "primary" and peer_node_id:
-                peer_row = connection.execute(
+            last_row = connection.execute("SELECT value FROM sync_meta WHERE key='last_sequence'").fetchone()
+            sync_at_row = connection.execute("SELECT value FROM sync_meta WHERE key='last_sync_at'").fetchone()
+            error_row = connection.execute("SELECT value FROM sync_meta WHERE key='last_error'").fetchone()
+            peer_row = (
+                connection.execute(
                     "SELECT last_ack_sequence, last_seen_at FROM sync_peer_state WHERE node_id=?",
                     (peer_node_id,),
                 ).fetchone()
-
+                if peer_node_id else None
+            )
         latest_sequence = int(latest_row["value"])
         last_sequence = int(last_row["value"]) if last_row else 0
         last_sync_at = float(sync_at_row["value"]) if sync_at_row else 0.0
-
-        if role == "primary":
-            acknowledged = int(peer_row["last_ack_sequence"]) if peer_row else 0
-            peer_last_seen = float(peer_row["last_seen_at"]) if peer_row else 0.0
-            pending = max(0, latest_sequence - acknowledged) if peer_node_id else latest_sequence
-            peer_online = bool(peer_node_id and now - peer_last_seen <= 6.0)
-        elif role == "replica":
-            acknowledged = last_sequence
-            pending = int(local_outbox_count)
-            peer_online = bool(last_sync_at and now - last_sync_at <= 6.0)
-        else:
-            acknowledged = 0
-            pending = int(local_outbox_count)
-            peer_online = False
-
+        acknowledged = int(peer_row["last_ack_sequence"]) if peer_row else 0
+        peer_last_seen = float(peer_row["last_seen_at"]) if peer_row else 0.0
+        paired = bool(config.get("cluster_id") and config.get("shared_secret") and peer_node_id and peer_url)
+        pending = max(0, latest_sequence - acknowledged) if paired else latest_sequence
+        peer_online = bool(paired and peer_last_seen and now - peer_last_seen <= 6.0)
         return {
             "node_id": node_id,
             "cluster_id": config.get("cluster_id", ""),
             "role": role,
             "primary_url": config.get("primary_url", ""),
+            "peer_url": peer_url,
             "peer_node_id": peer_node_id,
             "latest_local_sequence": latest_sequence,
             "last_applied_sequence": last_sequence,
             "last_ack_sequence": acknowledged,
             "last_sync_at": last_sync_at,
-            "peer_last_seen_at": peer_last_seen if role == "primary" else last_sync_at,
+            "peer_last_seen_at": peer_last_seen,
             "peer_online": peer_online,
             "last_error": str(error_row["value"]) if error_row else "",
             "outbox_events": pending,
-            "sync_conflicts": int(sync_conflict_count),
+            "sync_conflicts": int(conflict_count),
             "bootstrap_complete": self._bootstrap_complete(),
-            "paired": bool(config.get("cluster_id") and config.get("shared_secret")),
+            "paired": paired,
             "epoch": int(config.get("epoch", 1)),
             "promotion": config.get("promotion"),
             "last_sync_age_seconds": max(0.0, now - last_sync_at) if last_sync_at else None,
         }
+
 
     def _bootstrap_complete(self) -> bool:
         with self.database.connection() as connection:
@@ -624,9 +773,19 @@ class SyncEngine:
             return int(row["value"])
 
     def build_pull_response(self, after_sequence: int, bootstrap: bool, requesting_node: str) -> dict[str, Any]:
-        if self.config.get("role") != "primary":
-            raise ValueError("Este nodo no tiene autoridad principal.")
-        if requesting_node != str(self.config.get("peer_node_id") or ""):
+        config = load_sync_config(self.config_path)
+        self.config.update(config)
+        role = str(config.get("role") or "")
+        expected_peer = (
+            str(config.get("peer_node_id") or "")
+            if role == "primary"
+            else str(config.get("primary_node_id") or "")
+            if role == "replica"
+            else ""
+        )
+        if role not in {"primary", "replica"} or not config.get("shared_secret"):
+            raise ValueError("Este centro no está vinculado a otro centro.")
+        if requesting_node != expected_peer or not expected_peer:
             raise PermissionError("El nodo solicitante no está emparejado.")
         latest = self.latest_sequence()
         with self.database.connection() as connection:
@@ -649,7 +808,21 @@ class SyncEngine:
                             f"SELECT {', '.join(columns)} FROM {table}"
                         ).fetchall()
                     ]
-                return {"ok": True, "bootstrap": True, "sequence": latest, "snapshot": snapshot, "heartbeats": heartbeats}
+                versions = [
+                    dict(row) for row in connection.execute(
+                        """SELECT entity, record_key, logical_clock, source_node_id, event_id, deleted
+                           FROM sync_record_versions"""
+                    ).fetchall()
+                ]
+                clock_row = connection.execute(
+                    "SELECT value FROM sync_meta WHERE key='logical_clock'"
+                ).fetchone()
+                return {
+                    "ok": True, "bootstrap": True, "sequence": latest,
+                    "snapshot": snapshot, "record_versions": versions,
+                    "logical_clock": int(clock_row["value"]) if clock_row else 0,
+                    "heartbeats": heartbeats,
+                }
             events = [
                 {
                     "sequence": int(row["sequence"]),
@@ -659,16 +832,18 @@ class SyncEngine:
                     "operation": row["operation"],
                     "record_key": row["record_key"],
                     "payload": json.loads(row["payload"]),
+                    "logical_clock": int(row["logical_clock"] or 0),
                     "created_at": row["created_at"],
                 }
                 for row in connection.execute(
                     """SELECT sequence, event_id, source_node_id, entity, operation,
-                              record_key, payload, created_at
+                              record_key, payload, logical_clock, created_at
                        FROM sync_outbox WHERE sequence > ? ORDER BY sequence LIMIT 500""",
                     (max(0, int(after_sequence)),),
                 ).fetchall()
             ]
             return {"ok": True, "bootstrap": False, "sequence": latest, "events": events, "heartbeats": heartbeats}
+
 
     def _local_data_exists(self) -> bool:
         """Detects local records and custom catalogs before a destructive bootstrap."""
@@ -705,43 +880,114 @@ class SyncEngine:
         allow_replace: bool = False,
         clear_local_journal: bool = False,
     ) -> None:
+        """Merges the peer's bootstrap snapshot without discarding local writes."""
         snapshot = payload.get("snapshot")
         if not isinstance(snapshot, dict):
             raise ValueError("El snapshot recibido está incompleto.")
-        if self._local_data_exists() and not allow_replace:
-            raise BootstrapConflictError(
-                "Esta base ya contiene usuarios o historial. Se requiere consolidar esos datos antes del emparejamiento."
-            )
+        versions = payload.get("record_versions", [])
+        versions_by_key = {
+            (str(item.get("entity")), str(item.get("record_key"))): item
+            for item in versions if isinstance(item, dict)
+        } if isinstance(versions, list) else {}
         with self.database.connection() as connection:
             connection.execute("UPDATE sync_meta SET value='1' WHERE key='apply_remote'")
             try:
-                # Heartbeats reference kiosk_status_codes, so clear them before
-                # replacing the replicated status catalog.
-                connection.execute("DELETE FROM kiosk_heartbeats")
+                if allow_replace:
+                    connection.execute("DELETE FROM kiosk_heartbeats")
+                    for table in SYNC_TABLES:
+                        connection.execute(f"DELETE FROM {table}")
+                    connection.execute("DELETE FROM sync_record_versions")
                 for table, (primary_key, columns) in SYNC_TABLES.items():
                     rows = snapshot.get(table)
                     if not isinstance(rows, list):
                         raise ValueError(f"El snapshot no contiene {table}.")
-                    connection.execute(f"DELETE FROM {table}")
-                    if rows:
-                        placeholders = ", ".join("?" for _ in columns)
-                        names = ", ".join(columns)
-                        connection.executemany(
-                            f"INSERT INTO {table} ({names}) VALUES ({placeholders})",
-                            [tuple(row.get(column) for column in columns) for row in rows],
+                    for raw in rows:
+                        if not isinstance(raw, dict):
+                            continue
+                        item = dict(raw)
+                        if table in SYNC_UID_TABLES and not item.get("sync_uid"):
+                            item["sync_uid"] = _stable_sync_uid(table, item)
+                        record_key = str(item.get(primary_key) or "")
+                        if not record_key:
+                            raise ValueError(f"El snapshot contiene una clave vacía en {table}.")
+                        remote_version = versions_by_key.get((table, record_key), {})
+                        remote_tuple = (
+                            int(remote_version.get("logical_clock", 0)),
+                            str(remote_version.get("source_node_id") or ""),
+                            str(remote_version.get("event_id") or ""),
                         )
-                connection.execute("DELETE FROM sync_inbox")
+                        local_version = connection.execute(
+                            """SELECT logical_clock, source_node_id, event_id, deleted
+                               FROM sync_record_versions WHERE entity=? AND record_key=?""",
+                            (table, record_key),
+                        ).fetchone()
+                        local_tuple = (
+                            int(local_version["logical_clock"]),
+                            str(local_version["source_node_id"] or ""),
+                            str(local_version["event_id"] or ""),
+                        ) if local_version else (0, "", "")
+                        if local_version and remote_tuple <= local_tuple and not allow_replace:
+                            continue
+                        if local_version and bool(local_version["deleted"]) and remote_tuple <= local_tuple:
+                            continue
+                        try:
+                            existing = connection.execute(
+                                f"SELECT 1 FROM {table} WHERE {primary_key}=?",
+                                (record_key,),
+                            ).fetchone()
+                            if existing:
+                                updates = [column for column in columns if column != primary_key]
+                                if updates:
+                                    connection.execute(
+                                        f"UPDATE {table} SET " +
+                                        ", ".join(f"{column}=?" for column in updates) +
+                                        f" WHERE {primary_key}=?",
+                                        tuple(item.get(column) for column in updates) + (record_key,),
+                                    )
+                            else:
+                                connection.execute(
+                                    f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                                    tuple(item.get(column) for column in columns),
+                                )
+                        except sqlite3.IntegrityError as exc:
+                            event_id = str(remote_version.get("event_id") or f"snapshot:{table}:{record_key}")
+                            connection.execute(
+                                """INSERT INTO sync_conflicts
+                                   (event_id, entity, record_key, reason, payload, source_node_id, logical_clock)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                                (
+                                    event_id, table, record_key, str(exc)[:1000],
+                                    json.dumps(item, ensure_ascii=False),
+                                    str(remote_version.get("source_node_id") or ""),
+                                    int(remote_version.get("logical_clock", 0)),
+                                ),
+                            )
+                        connection.execute(
+                            """INSERT INTO sync_record_versions
+                               (entity, record_key, logical_clock, source_node_id, event_id, deleted)
+                               VALUES (?, ?, ?, ?, ?, 0)
+                               ON CONFLICT(entity, record_key) DO UPDATE SET
+                                   logical_clock=excluded.logical_clock,
+                                   source_node_id=excluded.source_node_id,
+                                   event_id=excluded.event_id,
+                                   deleted=0""",
+                            (table, record_key, remote_tuple[0], remote_tuple[1], remote_tuple[2]),
+                        )
                 if clear_local_journal:
                     connection.execute("DELETE FROM sync_outbox")
                     connection.execute("DELETE FROM sync_peer_state")
                     connection.execute("DELETE FROM sync_conflicts")
+                    connection.execute("DELETE FROM sync_inbox")
                 connection.execute(
                     "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
                     (str(int(payload.get("sequence", 0))),),
                 )
+                remote_clock = int(payload.get("logical_clock", 0) or 0)
                 connection.execute(
-                    "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+                    "UPDATE sync_meta SET value=CAST(MAX(CAST(value AS INTEGER), ?) AS TEXT) WHERE key='logical_clock'",
+                    (remote_clock,),
                 )
+                connection.execute("UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'")
                 connection.execute(
                     "UPDATE sync_meta SET value=? WHERE key='last_sync_at'",
                     (str(time.time()),),
@@ -752,74 +998,158 @@ class SyncEngine:
 
     @staticmethod
     def _replace_heartbeats(connection, heartbeats) -> None:
+        """Merges heartbeat observations without erasing the local centre's clients."""
         if not isinstance(heartbeats, list):
             return
-        connection.execute("DELETE FROM kiosk_heartbeats")
         for row in heartbeats:
+            if not isinstance(row, dict):
+                continue
             connection.execute(
                 """INSERT INTO kiosk_heartbeats
                    (client_ip, kiosk_name, status_code, time_string, last_seen_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(client_ip) DO UPDATE SET
+                       kiosk_name=CASE WHEN excluded.last_seen_at >= kiosk_heartbeats.last_seen_at
+                                       THEN excluded.kiosk_name ELSE kiosk_heartbeats.kiosk_name END,
+                       status_code=CASE WHEN excluded.last_seen_at >= kiosk_heartbeats.last_seen_at
+                                       THEN excluded.status_code ELSE kiosk_heartbeats.status_code END,
+                       time_string=CASE WHEN excluded.last_seen_at >= kiosk_heartbeats.last_seen_at
+                                       THEN excluded.time_string ELSE kiosk_heartbeats.time_string END,
+                       last_seen_at=MAX(kiosk_heartbeats.last_seen_at, excluded.last_seen_at),
+                       updated_at=CASE WHEN excluded.last_seen_at >= kiosk_heartbeats.last_seen_at
+                                       THEN excluded.updated_at ELSE kiosk_heartbeats.updated_at END""",
                 (
                     row.get("client_ip", ""), row.get("kiosk_name", ""),
                     row.get("status_code", 0), row.get("time_string", "00:00:00"),
-                    row.get("last_seen_at", time.time()),
-                    row.get("updated_at", ""),
+                    row.get("last_seen_at", time.time()), row.get("updated_at", ""),
                 ),
             )
 
+
     def apply_events(self, events: list[dict[str, Any]], heartbeats=None) -> int:
+        """Applies a peer stream using Lamport versions and idempotent logical keys."""
         applied = 0
         failed_event = None
         try:
             with self.database.connection() as connection:
-                current = connection.execute(
-                    "SELECT value FROM sync_meta WHERE key='last_sequence'"
-                ).fetchone()
+                current = connection.execute("SELECT value FROM sync_meta WHERE key='last_sequence'").fetchone()
                 last_sequence = int(current["value"]) if current else 0
                 connection.execute("UPDATE sync_meta SET value='1' WHERE key='apply_remote'")
                 try:
-                    for event in events:
+                    for raw_event in events:
+                        event = dict(raw_event)
                         failed_event = event
                         sequence = int(event["sequence"])
-                        event_id = str(event["event_id"])
-                        entity = str(event["entity"])
-                        operation = str(event["operation"])
-                        if entity not in SYNC_TABLES or operation not in {"insert", "update", "delete"}:
-                            raise ValueError("El evento contiene una entidad u operación no permitida.")
                         if sequence <= last_sequence:
                             continue
                         if sequence != last_sequence + 1:
                             raise ValueError(
                                 f"Secuencia incompleta: se esperaba {last_sequence + 1} y llegó {sequence}."
                             )
+                        event_id = str(event["event_id"])
+                        entity = str(event["entity"])
+                        operation = str(event["operation"])
+                        if entity not in SYNC_TABLES or operation not in {"insert", "update", "delete"}:
+                            raise ValueError("El evento contiene una entidad u operación no permitida.")
                         inserted = connection.execute(
                             "INSERT OR IGNORE INTO sync_inbox(event_id, source_sequence) VALUES (?, ?)",
                             (event_id, sequence),
                         ).rowcount
+                        logical_clock = max(0, int(event.get("logical_clock", 0) or 0))
+                        source_node_id = str(event.get("source_node_id") or "")
                         if inserted:
                             primary_key, columns = SYNC_TABLES[entity]
-                            record_key = str(event["record_key"])
-                            if operation == "delete":
+                            values = event.get("payload")
+                            if not isinstance(values, dict):
+                                raise ValueError(f"El payload de {entity} no es válido.")
+                            values = dict(values)
+                            if entity in SYNC_UID_TABLES and not values.get("sync_uid"):
+                                values["sync_uid"] = _stable_sync_uid(entity, values)
+                            record_key = str(event.get("record_key") or values.get(primary_key) or "")
+                            if not record_key:
+                                raise ValueError(f"El evento de {entity} no contiene una clave lógica.")
+                            if primary_key == "sync_uid":
+                                values["sync_uid"] = record_key
+                            incoming_version = (logical_clock, source_node_id, event_id)
+                            current_version = connection.execute(
+                                """SELECT logical_clock, source_node_id, event_id, deleted
+                                   FROM sync_record_versions WHERE entity=? AND record_key=?""",
+                                (entity, record_key),
+                            ).fetchone()
+                            current_tuple = (
+                                int(current_version["logical_clock"]),
+                                str(current_version["source_node_id"] or ""),
+                                str(current_version["event_id"] or ""),
+                            ) if current_version else (0, "", "")
+                            should_apply = incoming_version > current_tuple
+                            if should_apply:
+                                try:
+                                    if operation == "delete":
+                                        connection.execute(
+                                            f"DELETE FROM {entity} WHERE {primary_key}=?",
+                                            (record_key,),
+                                        )
+                                    else:
+                                        missing = [column for column in columns if column not in values]
+                                        if missing:
+                                            raise ValueError(
+                                                f"El payload de {entity} está incompleto: {', '.join(missing)}."
+                                            )
+                                        exists = connection.execute(
+                                            f"SELECT 1 FROM {entity} WHERE {primary_key}=?",
+                                            (record_key,),
+                                        ).fetchone()
+                                        if exists:
+                                            updates = [column for column in columns if column != primary_key]
+                                            if updates:
+                                                connection.execute(
+                                                    f"UPDATE {entity} SET " +
+                                                    ", ".join(f"{column}=?" for column in updates) +
+                                                    f" WHERE {primary_key}=?",
+                                                    tuple(values[column] for column in updates) + (record_key,),
+                                                )
+                                        else:
+                                            connection.execute(
+                                                f"INSERT INTO {entity} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                                                tuple(values[column] for column in columns),
+                                            )
+                                    applied += 1
+                                except sqlite3.IntegrityError as conflict:
+                                    # Do not let one identity conflict block the rest of the journal.
+                                    # Preserve the full incoming record for explicit reconciliation.
+                                    connection.execute(
+                                        """INSERT INTO sync_conflicts
+                                           (event_id, entity, record_key, reason, payload, source_node_id, logical_clock)
+                                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                                        (
+                                            event_id, entity, record_key, str(conflict)[:1000],
+                                            json.dumps(values, ensure_ascii=False),
+                                            source_node_id, logical_clock,
+                                        ),
+                                    )
                                 connection.execute(
-                                    f"DELETE FROM {entity} WHERE {primary_key} = ?",
-                                    (record_key,),
+                                    """INSERT INTO sync_record_versions
+                                       (entity, record_key, logical_clock, source_node_id, event_id, deleted)
+                                       VALUES (?, ?, ?, ?, ?, ?)
+                                       ON CONFLICT(entity, record_key) DO UPDATE SET
+                                           logical_clock=excluded.logical_clock,
+                                           source_node_id=excluded.source_node_id,
+                                           event_id=excluded.event_id,
+                                           deleted=excluded.deleted""",
+                                    (
+                                        entity, record_key, logical_clock, source_node_id,
+                                        event_id, 1 if operation == "delete" else 0,
+                                    ),
                                 )
-                            else:
-                                values = event.get("payload")
-                                if not isinstance(values, dict) or any(column not in values for column in columns):
-                                    raise ValueError(f"El payload de {entity} está incompleto.")
-                                names = ", ".join(columns)
-                                placeholders = ", ".join("?" for _ in columns)
-                                updates = ", ".join(
-                                    f"{column}=excluded.{column}" for column in columns if column != primary_key
-                                )
+                            clock_row = connection.execute(
+                                "SELECT value FROM sync_meta WHERE key='logical_clock'"
+                            ).fetchone()
+                            local_clock = int(clock_row["value"]) if clock_row else 0
+                            if logical_clock > local_clock:
                                 connection.execute(
-                                    f"""INSERT INTO {entity} ({names}) VALUES ({placeholders})
-                                        ON CONFLICT({primary_key}) DO UPDATE SET {updates}""",
-                                    tuple(values[column] for column in columns),
+                                    "UPDATE sync_meta SET value=? WHERE key='logical_clock'",
+                                    (str(logical_clock),),
                                 )
-                            applied += 1
                         last_sequence = sequence
                     connection.execute(
                         "UPDATE sync_meta SET value=? WHERE key='last_sequence'",
@@ -833,34 +1163,44 @@ class SyncEngine:
                 finally:
                     connection.execute("UPDATE sync_meta SET value='0' WHERE key='apply_remote'")
         except Exception as exc:
-            # Record the failure after the failed event transaction rolls back.
-            # Otherwise the conflict row would be rolled back with the batch.
             if failed_event is not None:
                 try:
                     with self.database.connection() as connection:
                         connection.execute(
-                            """INSERT INTO sync_conflicts(event_id, entity, record_key, reason)
-                               VALUES (?, ?, ?, ?)""",
+                            """INSERT INTO sync_conflicts
+                               (event_id, entity, record_key, reason, payload, source_node_id, logical_clock)
+                               VALUES (?, ?, ?, ?, ?, ?, ?)""",
                             (
                                 str(failed_event.get("event_id", "unknown")),
                                 str(failed_event.get("entity", "unknown")),
                                 str(failed_event.get("record_key", "")),
                                 str(exc)[:1000],
+                                json.dumps(failed_event.get("payload", {}), ensure_ascii=False),
+                                str(failed_event.get("source_node_id") or ""),
+                                int(failed_event.get("logical_clock", 0) or 0),
                             ),
                         )
                 except Exception:
-                    logger.exception("No se pudo registrar el conflicto de sincronización.")
+                    logger.exception("No se pudo registrar el diagnóstico de sincronización.")
             raise
         return applied
 
+
     def pull_once(self) -> int:
+        """Pulls the peer's journal; both paired centres run this loop."""
         import requests
         config = load_sync_config(self.config_path)
-        if config.get("role") != "replica":
+        role = str(config.get("role") or "")
+        if role not in {"primary", "replica"} or not config.get("cluster_id") or not config.get("shared_secret"):
             return 0
-        primary_url = str(config.get("primary_url") or "").rstrip("/")
-        if not primary_url or not config.get("shared_secret"):
-            raise SyncUnavailableError("La réplica no tiene configurado el nodo principal.")
+        if role == "primary":
+            peer_url = str(config.get("peer_url") or "").rstrip("/")
+            peer_node_id = str(config.get("peer_node_id") or "")
+        else:
+            peer_url = str(config.get("primary_url") or "").rstrip("/")
+            peer_node_id = str(config.get("primary_node_id") or "")
+        if not peer_url or not peer_node_id:
+            raise SyncUnavailableError("Este centro no tiene configurada la dirección del centro emparejado.")
         with self.database.connection() as connection:
             row = connection.execute("SELECT value FROM sync_meta WHERE key='last_sequence'").fetchone()
             last_sequence = int(row["value"]) if row else 0
@@ -868,27 +1208,28 @@ class SyncEngine:
                 "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
             ).fetchone()
             bootstrap_complete = bool(int(bootstrap_row["value"])) if bootstrap_row else False
+        bootstrap = role == "replica" and not bootstrap_complete
         body_obj = {
             "node_id": config["node_id"],
             "after_sequence": last_sequence,
-            "bootstrap": not bootstrap_complete,
+            "bootstrap": bootstrap,
         }
         body = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        path = "/api/v1/sync/pull"
-        headers = _signed_headers(config, "POST", path, body)
+        sync_path = "/api/v1/sync/pull"
+        headers = _signed_headers(config, "POST", sync_path, body)
         try:
             response = requests.post(
-                primary_url + path,
+                peer_url + sync_path,
                 data=body,
                 headers=headers,
                 timeout=(2, 8),
             )
         except requests.RequestException as exc:
-            raise SyncUnavailableError(f"No se pudo sincronizar con el principal: {exc}") from exc
+            raise SyncUnavailableError(f"No se pudo sincronizar con el centro emparejado: {exc}") from exc
         try:
             payload = response.json()
         except ValueError as exc:
-            raise SyncUnavailableError("El principal devolvió una respuesta de sincronización inválida.") from exc
+            raise SyncUnavailableError("El centro emparejado devolvió una respuesta de sincronización inválida.") from exc
         if response.status_code != 200 or not payload.get("ok"):
             raise SyncUnavailableError(payload.get("message") or f"Falló la sincronización (HTTP {response.status_code}).")
         if payload.get("bootstrap"):
