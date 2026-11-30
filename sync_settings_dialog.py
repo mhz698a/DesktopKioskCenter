@@ -286,7 +286,7 @@ class SyncSettingsDialog(QDialog):
                 "La relación anterior quedó revocada. La base local se conservó.\n\n"
                 f"IP de este centro: {local_ip}\n"
                 f"Nuevo PIN: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\n\n"
-                "En la PC nueva, selecciona «Vincular este equipo a un centro existente» "
+                "En la PC nueva, selecciona «Vincular este equipo con un centro existente» "
                 "e introduce esta IP y el nuevo PIN. El PIN vence en cinco minutos y solo "
                 "puede utilizarse una vez.",
             )
