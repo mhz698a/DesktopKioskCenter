@@ -559,7 +559,17 @@ class SyncSettingsDialog(QDialog):
         else:
             self._action_mode = "check_peer"
             self.refresh_status()
-            if remote_role != "primary":
+            if remote_cluster_id != str(config.get("cluster_id") or ""):
+                message = (
+                    "El otro equipo no pertenece al mismo grupo de centros. "
+                    "No se modificó esta instalación."
+                )
+            elif remote_node_id != expected_peer_id or remote_peer_id != local_node_id:
+                message = (
+                    "La identidad del otro equipo no coincide con la vinculación guardada. "
+                    "No se modificó esta instalación."
+                )
+            elif remote_role != "primary":
                 message = "El otro centro todavía no está operando como centro principal."
             elif remote_epoch <= local_epoch:
                 message = (
@@ -567,10 +577,7 @@ class SyncSettingsDialog(QDialog):
                     "No es necesario sincronizarlo desde el otro centro."
                 )
             else:
-                message = (
-                    "La respuesta del otro equipo no coincide con la identidad y el grupo "
-                    "emparejados. No se modificó esta instalación."
-                )
+                message = "No se pudo confirmar una autoridad más reciente. No se modificó esta instalación."
             QMessageBox.information(self, "Estado del centro emparejado", message)
 
     def promote_replica(self):
