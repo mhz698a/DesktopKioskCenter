@@ -97,11 +97,26 @@ class DevToolsDatabaseComparisonTests(unittest.TestCase):
                         "CREATE TABLE faculties (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
                     )
                     connection.execute("INSERT INTO faculties(id, name) VALUES (1, 'Ingeniería')")
+                    connection.execute(
+                        """CREATE TABLE kiosk_heartbeats (
+                            client_ip TEXT PRIMARY KEY,
+                            kiosk_name TEXT NOT NULL,
+                            status_code INTEGER NOT NULL,
+                            time_string TEXT NOT NULL,
+                            last_seen_at REAL NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )"""
+                    )
+                    connection.execute(
+                        "INSERT INTO kiosk_heartbeats VALUES ('127.0.0.1', 'PC Demo', 1, '00:00:10', 10.0, 'hoy')"
+                    )
             result = compare_profile_databases(*paths)
             faculty = next(item for item in result if item["table"] == "faculties")
             self.assertEqual(faculty["pc1"], 1)
             self.assertEqual(faculty["pc2"], 1)
             self.assertTrue(faculty["equal"])
+            heartbeats = next(item for item in result if item["table"] == "kiosk_heartbeats")
+            self.assertTrue(heartbeats["equal"])
 
     def test_detects_different_records_even_when_counts_match(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -112,10 +127,26 @@ class DevToolsDatabaseComparisonTests(unittest.TestCase):
                         "CREATE TABLE faculties (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
                     )
                     connection.execute("INSERT INTO faculties(id, name) VALUES (1, ?)", (name,))
+                    connection.execute(
+                        """CREATE TABLE kiosk_heartbeats (
+                            client_ip TEXT PRIMARY KEY,
+                            kiosk_name TEXT NOT NULL,
+                            status_code INTEGER NOT NULL,
+                            time_string TEXT NOT NULL,
+                            last_seen_at REAL NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )"""
+                    )
+                    connection.execute(
+                        "INSERT INTO kiosk_heartbeats VALUES ('127.0.0.1', 'PC Demo', 1, '00:00:10', ?, 'hoy')",
+                        (10.0 if name == "Ingeniería" else 20.0,),
+                    )
             result = compare_profile_databases(*paths)
             faculty = next(item for item in result if item["table"] == "faculties")
             self.assertEqual(faculty["pc1"], faculty["pc2"])
             self.assertFalse(faculty["equal"])
+            heartbeats = next(item for item in result if item["table"] == "kiosk_heartbeats")
+            self.assertFalse(heartbeats["equal"])
 
 
 if __name__ == "__main__":

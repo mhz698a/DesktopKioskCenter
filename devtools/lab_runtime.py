@@ -93,9 +93,16 @@ def compare_profile_databases(
         sqlite3.connect(str(path), timeout=0.75)
         for path in paths
     ]
+    # Heartbeats are replicated in a dedicated payload rather than the event
+    # journal, so verify them separately from SYNC_TABLES.
+    comparison_tables = dict(SYNC_TABLES)
+    comparison_tables["kiosk_heartbeats"] = (
+        "client_ip",
+        ("client_ip", "kiosk_name", "status_code", "time_string", "last_seen_at", "updated_at"),
+    )
     try:
         results = []
-        for table, (primary_key, columns) in SYNC_TABLES.items():
+        for table, (primary_key, columns) in comparison_tables.items():
             rows = []
             for connection in connections:
                 query = (
@@ -455,6 +462,28 @@ class LabManager:
             self._database_path(1),
             self._database_path(2),
         )
+
+    def generate_demo_data(self) -> dict[str, int]:
+        """Genera un lote de logs en el principal activo para ejercitar replicación masiva."""
+        index = self.active_primary_index
+        if index is None or not self.is_running(index):
+            raise RuntimeError("El centro principal debe estar activo para generar datos de prueba.")
+
+        from database import Database
+        from devtools.seed_fake_statistics import remove_previous_demo_data, seed_demo_data
+
+        database = Database(
+            db_path=self._database_path(index),
+            legacy_dir=self.profiles[index],
+        )
+        database.initialize()
+        removed_accesses, removed_logins = remove_previous_demo_data(database)
+        generated = seed_demo_data(database, days=90)
+        return {
+            "generated": int(generated),
+            "removed_accesses": int(removed_accesses),
+            "removed_logins": int(removed_logins),
+        }
 
     def promote_replica(self) -> dict[str, Any]:
         """Aísla el principal, espera la ventana de desconexión y usa la promoción real."""

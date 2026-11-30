@@ -41,6 +41,7 @@ class LabWindow(QMainWindow):
         super().__init__()
         self.manager = LabManager()
         self.worker = None
+        self._busy = False
         self.setWindowTitle("DesktopKioskCenter DevTools")
         self.resize(1000, 690)
 
@@ -114,6 +115,7 @@ class LabWindow(QMainWindow):
         self.promote_button = QPushButton("Promover réplica")
         self.rejoin_button = QPushButton("Reintegrar antiguo principal")
         self.reset_button = QPushButton("Eliminar escenario")
+        self.seed_button = QPushButton("Generar datos de prueba (90 días)")
         controls.addWidget(self.start_button, 0, 0)
         controls.addWidget(self.stop_button, 0, 1)
         controls.addWidget(self.cut_button, 1, 0)
@@ -121,6 +123,7 @@ class LabWindow(QMainWindow):
         controls.addWidget(self.promote_button, 2, 0)
         controls.addWidget(self.rejoin_button, 2, 1)
         controls.addWidget(self.reset_button, 3, 0, 1, 2)
+        controls.addWidget(self.seed_button, 4, 0, 1, 2)
         layout.addLayout(controls)
 
         self.start_button.clicked.connect(lambda: self._run_worker(self.manager.start_lab, "Escenario iniciado"))
@@ -134,6 +137,12 @@ class LabWindow(QMainWindow):
             lambda: self._run_worker(self.manager.rejoin_previous_primary, "El antiguo principal se reintegró como réplica")
         )
         self.reset_button.clicked.connect(self._reset_scenario)
+        self.seed_button.clicked.connect(
+            lambda: self._run_worker(
+                self.manager.generate_demo_data,
+                "Se generaron los datos de prueba y quedaron en la cola de sincronización",
+            )
+        )
 
         self.setCentralWidget(central)
         self.refresh_timer = QTimer(self)
@@ -142,6 +151,7 @@ class LabWindow(QMainWindow):
         self.refresh_view()
 
     def _set_busy(self, busy: bool):
+        self._busy = bool(busy)
         for button in (
             self.start_button,
             self.stop_button,
@@ -150,6 +160,8 @@ class LabWindow(QMainWindow):
             self.promote_button,
             self.rejoin_button,
             self.reset_button,
+            self.seed_button,
+            *(button for controls in self.node_buttons.values() for button in controls),
         ):
             button.setEnabled(not busy)
 
@@ -171,13 +183,17 @@ class LabWindow(QMainWindow):
             QMessageBox.critical(self, "DevTools", error)
             self.overall_label.setText("Estado: la operación terminó con error")
         else:
+            if isinstance(result, dict) and "generated" in result:
+                success_message += (
+                    f".\nRegistros nuevos: {result['generated']} · "
+                    f"anteriores reemplazados: {result['removed_accesses']} accesos y "
+                    f"{result['removed_logins']} logs"
+                )
             QMessageBox.information(self, "DevTools", success_message)
         self.refresh_view()
 
     def _stop_nodes(self):
-        self.manager.stop_all()
-        self.overall_label.setText("Estado: procesos detenidos; los datos de la sesión se conservaron.")
-        self.refresh_view()
+        self._run_worker(self.manager.stop_all, "Ambos centros están detenidos; los datos de la sesión se conservaron")
 
     def _set_network(self, enabled):
         try:

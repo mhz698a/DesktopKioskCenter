@@ -16,7 +16,7 @@ El proceso hijo solo acepta rutas dentro de una carpeta Session-* de DevLab. Tam
 
 ## Pruebas
 
-Usa las ventanas PC1 y PC2 como dos centros distintos. Puedes crear o editar alumnos, personal, usuarios externos, catálogos y equipos desde cualquiera de las interfaces. El panel compara el contenido completo de las tablas definidas en SYNC_TABLES, no solo sus cantidades.
+Usa las ventanas PC1 y PC2 como dos centros distintos. Puedes crear o editar alumnos, personal, usuarios externos, catálogos y equipos desde cualquiera de las interfaces. El panel compara el contenido completo de las tablas definidas en SYNC_TABLES y de la tabla de heartbeats, no solo sus cantidades. El botón Generar datos de prueba (90 días) crea registros de acceso y peticiones de demostración en el principal activo; estos producen eventos reales en el outbox y permiten medir la replicación de un lote grande. Los registros llevan el prefijo DEMO_STATS y se reemplazan al volver a generar la muestra.
 
 - Simular corte de red bloquea el tráfico HTTP entre la réplica y el principal a través de un proxy local.
 - Restablecer red habilita de nuevo el enlace. La réplica debe recuperar los eventos pendientes.
