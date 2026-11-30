@@ -1,6 +1,6 @@
 # DesktopKioskCenter
 
-Aplicación de escritorio PyQt6 para administrar clientes DesktopKiosk. La interfaz está organizada por pestañas; la persistencia de usuarios usa SQLite y la configuración de equipos usa JSON en AppData.
+Aplicación de escritorio PyQt6 para administrar clientes DesktopKiosk. La interfaz está organizada por pestañas y utiliza SQLite como fuente persistente para usuarios, catálogos, kioscos administrados, heartbeats y registros. Puede emparejarse con un segundo DesktopKioskCenter en modo activo-activo.
 
 ## Ejecución
 
@@ -40,8 +40,9 @@ En Windows, la configuración y la base de datos viven en:
 %APPDATA%\DesktopKioskCenter\
 ```
 
-- `kiosks.json`: equipos, host/IP y puerto.
-- `desktopkioskcenter.sqlite3`: alumnos internos, usuarios externos/público general y logs de peticiones/accesos.
+- `desktopkioskcenter.sqlite3`: alumnos, personal, usuarios externos, catálogos, configuración de kioscos (`managed_kiosks`), heartbeats y logs.
+- `sync_config.json`: identidad del centro, grupo, rol inicial de emparejamiento, dirección e identidad del par y parámetros de sincronización.
+- `kiosks.json`: archivo heredado que puede importarse como respaldo; ya no es la fuente activa de la lista de equipos.
 
 La nueva versión importa, en su primer inicio, los registros heredados de `internal_students.json` y `external_users.json` si existen junto al programa. Los archivos antiguos no se eliminan automáticamente.
 
@@ -55,12 +56,36 @@ La estructura de tablas, la migración, las consultas de ejemplo y las instrucci
 - **Logs de peticiones**: consulta solicitudes REST recibidas y permite contar totales por tipo y resultado.
 - **Logs de accesos**: consulta accesos permitidos y permite contar totales por tipo de usuario y equipo.
 
+## Dos centros en modo activo-activo
+
+DesktopKioskCenter puede trabajar solo o emparejado con otro centro. El emparejamiento inicial se realiza desde **Administración de centros** con la IP del equipo existente y un PIN de seis dígitos de un solo uso, con vencimiento. El secreto HMAC que protege la sincronización se genera de forma independiente al PIN.
+
+Una vez emparejados:
+
+- Cada centro conserva su propia base SQLite y acepta registros localmente aunque el otro esté apagado o desconectado.
+- Cada escritura local se agrega al diario de eventos y se intercambia en ambos sentidos al recuperar conexión.
+- Los eventos repetidos se reconocen por su identificador; las versiones lógicas permiten reconciliar modificaciones concurrentes.
+- Los conflictos de unicidad se conservan para revisión. El emparejamiento inicial combina el snapshot recibido con los datos existentes; no borra la SQLite local.
+- Los términos internos `primary` y `replica` solo describen quién inició el vínculo; ambos centros pueden escribir.
+
+Si el Centro emparejado deja de estar disponible, **Olvidar centro emparejado** revoca la identidad anterior y genera un PIN nuevo. Se conserva la SQLite y la outbox del equipo que permanece. La PC sustituta se vincula con la IP del centro superviviente y el nuevo PIN. Los cambios que solo existían en el equipo perdido no se pueden recuperar desde el superviviente.
+
+Para revisar conectividad, pendientes y conflictos consulta [docs/API.md](docs/API.md) y [docs/DATABASE.md](docs/DATABASE.md). DevTools permite simular dos procesos de loopback en una sola PC, pero no sustituye la prueba física en la LAN descrita en [docs/DEVTOOLS.md](docs/DEVTOOLS.md).
+
+## Direcciones que reciben los kioscos
+
+Desde **Equipos > Enviar direcciones de los centros a todas las PCs**, cada Centro distribuye su propia IP como **preferida** y la IP del centro emparejado como **alternativa**. Esta prioridad es de conexión del kiosco, no de autoridad de escritura. El cliente actualizado no realiza promociones y conserva `server_control_ip` como clave heredada para versiones anteriores.
+
 ## API REST
 
 - `POST /api/v1/auth-client-pc/login`
 - `POST /api/v1/users/register/alumno`
+- `POST /api/v1/users/register/personal` (docentes y administrativos)
 - `POST /api/v1/users/register/externo`
+- `GET /api/v1/catalog/faculties`
+- `GET /api/v1/catalog/external-users`
 - `POST /api/v1/health` (heartbeat de cada cliente, cada segundo)
+- `POST /api/v1/sync/pair`, `POST /api/v1/sync/pull` y `GET /api/v1/sync/status` (sincronización entre los dos centros)
 
 El inicio de sesión se realiza por correo electrónico; para alumnos internos también se admite el expediente. Los nombres no se usan como identificador. El correo es obligatorio al registrar cualquier tipo de usuario y debe ser único en toda la base de datos.
 
