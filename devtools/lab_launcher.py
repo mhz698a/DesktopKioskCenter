@@ -71,6 +71,9 @@ class LabWindow(QMainWindow):
             start_node_button = QPushButton("Iniciar")
             stop_node_button = QPushButton("Detener")
             restart_node_button = QPushButton("Reiniciar")
+            start_node_button.setEnabled(False)
+            stop_node_button.setEnabled(False)
+            restart_node_button.setEnabled(False)
             node_controls.addWidget(start_node_button)
             node_controls.addWidget(stop_node_button)
             node_controls.addWidget(restart_node_button)
@@ -229,13 +232,14 @@ class LabWindow(QMainWindow):
                 running = bool(state.get("running"))
                 isolated = index == self.manager.isolated_primary_index
                 start_button, stop_button, restart_button = self.node_buttons[index]
-                start_button.setEnabled(
-                    self.manager.proxy is not None and not running and not isolated
-                )
-                stop_button.setEnabled(self.manager.proxy is not None and running)
-                restart_button.setEnabled(
-                    self.manager.proxy is not None and running and not isolated
-                )
+                if not self._busy:
+                    start_button.setEnabled(
+                        self.manager.proxy is not None and not running and not isolated
+                    )
+                    stop_button.setEnabled(self.manager.proxy is not None and running)
+                    restart_button.setEnabled(
+                        self.manager.proxy is not None and running and not isolated
+                    )
                 api = state.get("api") or {}
                 age = api.get("last_sync_age_seconds")
                 age_text = f"{age:.1f} s" if isinstance(age, (int, float)) else "sin sincronización"
@@ -290,6 +294,13 @@ class LabWindow(QMainWindow):
                 f"Estado: sincronización pendiente o divergencia · {equal_tables}/{len(comparison)} tablas idénticas"
             )
 
+        if self._busy:
+            return
+
+        self.seed_button.setEnabled(
+            self.manager.active_primary_index is not None
+            and self.manager.is_running(self.manager.active_primary_index)
+        )
         self.cut_button.setEnabled(self.manager.proxy is not None and self.manager.network_enabled)
         self.restore_button.setEnabled(self.manager.proxy is not None and not self.manager.network_enabled)
         # La caída puede simularse deteniendo el proceso principal o cortando
