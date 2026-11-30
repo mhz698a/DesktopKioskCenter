@@ -51,10 +51,14 @@ La estructura de tablas, la migración, las consultas de ejemplo y las instrucci
 ## Pestañas
 
 - **Equipos**: administra los kioscos y muestra su estado mediante heartbeats; la tabla se actualiza cada segundo.
-- **Alumnos Internos Registrados**: guarda nombres, apellidos, correo electrónico, facultad y expediente. El correo debe ser único entre todos los usuarios.
+- **Alumnos Internos Registrados**: guarda nombres, apellidos, correo electrónico, facultad y expediente. El correo y el expediente deben ser únicos.
+- **Docentes y administrativos registrados**: guarda tipo de personal, nombres, apellidos, correo electrónico, facultad y número de empleado.
 - **Usuarios Externos Registrados**: guarda nombres, apellidos, email, tipo de usuario y, cuando corresponda, universidad.
 - **Logs de peticiones**: consulta solicitudes REST recibidas y permite contar totales por tipo y resultado.
 - **Logs de accesos**: consulta accesos permitidos y permite contar totales por tipo de usuario y equipo.
+- **Estadísticas**: genera reportes por rango de fechas y agrupamiento diario, semanal o mensual.
+
+El procedimiento de operación de estas pestañas, el alta de equipos y la recuperación ante desconexiones está descrito en el [Manual de operación](docs/MANUAL_OPERACION.md).
 
 ## Dos centros en modo activo-activo
 
@@ -87,7 +91,7 @@ Desde **Equipos > Enviar direcciones de los centros a todas las PCs**, cada Cent
 - `POST /api/v1/health` (heartbeat de cada cliente, cada segundo)
 - `POST /api/v1/sync/pair`, `POST /api/v1/sync/pull` y `GET /api/v1/sync/status` (sincronización entre los dos centros)
 
-El inicio de sesión se realiza por correo electrónico; para alumnos internos también se admite el expediente. Los nombres no se usan como identificador. El correo es obligatorio al registrar cualquier tipo de usuario y debe ser único en toda la base de datos.
+El inicio de sesión identifica al usuario mediante correo electrónico, expediente de alumno o número de empleado de personal. El kiosco comprueba el formato de contraseña establecido para la instalación antes de enviar la solicitud; la API central comprueba que el identificador corresponda a un registro. Los nombres no se usan como identificador y el correo es obligatorio y único para todos los tipos de usuario.
 
 La API se inicia junto con la interfaz, por defecto en el puerto TCP 7085. El puerto se puede cambiar con `DESKTOPKIOSKCENTER_API_PORT`. Los heartbeats se guardan en SQLite; después de cuatro segundos sin recibir uno, el equipo queda como `Sin conexión`. Consulta [docs/API.md](docs/API.md) para el contrato.
 
@@ -95,8 +99,14 @@ La API se inicia junto con la interfaz, por defecto en el puerto TCP 7085. El pu
 
 El token común de los clientes sigue siendo `UAQinformatizacion7085`. Al tratarse de un valor compartido e incluido en los ejecutables, no debe considerarse un secreto fuerte; limita el acceso al puerto del cliente mediante el firewall y una red administrativa autorizada.
 
-La API REST ya se ejecuta junto con la interfaz. El endpoint de inicio de sesión comprueba el registro, pero todavía no verifica contraseñas: el contrato de registro no incluye credenciales. Consulta [docs/API.md](docs/API.md) antes de habilitarla en una red compartida.
+Los centros registran y validan identificadores de usuarios; no administran contraseñas personales independientes. La regla de contraseña que presenta el kiosco es el punto seguido del identificador. Consulta [docs/API.md](docs/API.md) antes de habilitar el servicio en una red compartida.
 
+## Manuales y documentación
+
+- [Manual de operación](docs/MANUAL_OPERACION.md) para el personal que administra los centros y kioscos.
+- [API y sincronización](docs/API.md).
+- [Estructura de la base de datos](docs/DATABASE.md).
+- [DevTools de sincronización](docs/DEVTOOLS.md).
 
 ## Crear el instalador desde GitHub Actions
 
