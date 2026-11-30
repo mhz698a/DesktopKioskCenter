@@ -56,13 +56,11 @@ Desde **Usuarios Externos Registrados > Administrar tipos y universidades** se p
 
 ### `received_logins` — Logs de peticiones
 
-Almacena un evento por solicitud que procese el futuro backend central. Incluye fecha y hora, equipo, IP cliente, identificador, tipo de usuario, acción, resultado y mensaje. La pestaña **Logs de peticiones** lee esta tabla y **Contar Totales** hace conteos SQL por total, tipo de usuario y resultado.
-
-La tabla puede estar vacía hasta que un backend de autenticación invoque `Database.record_received_login(...)`. La interfaz no inventa eventos de prueba.
+Almacena eventos de las solicitudes funcionales procesadas por la API actual del Centro: login, registro de alumno, registro de personal y registro externo. Incluye fecha y hora, equipo, IP cliente, identificador, tipo de usuario, acción, resultado, mensaje e identificador de petición cuando está disponible. La pestaña **Logs de peticiones** lee esta tabla y **Contar Totales** hace conteos SQL por total, tipo de usuario y resultado. No se guarda la contraseña ni el cuerpo completo de la solicitud.
 
 ### `access_logs` — Logs de accesos
 
-Guarda un evento de acceso con fecha y hora, equipo, nombres, apellidos, expediente, facultad, universidad externa y tipo de usuario. La pestaña **Logs de accesos** muestra esas nueve columnas y su opción **Contar totales** consulta el total, los subtotales por tipo de usuario y los subtotales por equipo. El método `Database.record_access_log(...)` permite que el servicio de autenticación inserte un acceso procesado. La tabla permanece vacía hasta que esa integración invoque el método.
+Guarda los accesos y registros aceptados por las rutas funcionales de la API, con fecha y hora, equipo, nombres, apellidos, expediente o número de empleado, facultad, universidad externa y tipo de usuario. La pestaña **Logs de accesos** muestra los datos disponibles y **Contar totales** consulta el total, los subtotales por tipo de usuario y los subtotales por equipo. El backend llama a `Database.record_access_log(...)` después de que la operación se guardó correctamente; los rechazos y duplicados no se contabilizan como accesos aceptados.
 
 Las pestañas **Alumnos Internos Registrados** y **Usuarios Externos Registrados** disponen de un panel lateral para editar el registro seleccionado. Los cambios se guardan mediante los métodos `update_...`; las acciones de eliminación usan `delete_...` y solicitan confirmación. **Revertir Cambios** restaura los valores de la selección actual.
 
@@ -169,8 +167,8 @@ Todo el acceso SQL está centralizado en el archivo raíz `database.py`:
 - `list_...`: lee filas y las convierte en diccionarios para la interfaz.
 - `add_...`: inserta datos mediante parámetros SQL (`?`), no concatenando texto de los formularios.
 - `update_...` y `delete_...`: guardan o eliminan los registros seleccionados en las tablas de alumnos y usuarios.
-- `record_access_log(...)`: añade un evento de acceso; `count_access_logs()` calcula los totales directamente en SQLite.
-- `record_received_login(...)`: permite que la futura API central registre una solicitud recibida.
+- `record_access_log(...)`: añade un evento de acceso aceptado desde la API; `count_access_logs()` calcula los totales directamente en SQLite.
+- `record_received_login(...)`: registra la auditoría de una solicitud de login o registro procesada por la API actual.
 - `record_kiosk_heartbeat(...)` y `mark_stale_kiosks_offline(...)`: actualizan el estado de la PC y aplican el timeout de cuatro segundos.
 - `update_kiosk_status_label(status_code, label)`: cambia la etiqueta visible de un estado existente sin cambiar su código.
 - `find_registered_user(identifier)`: busca primero por email en ambas tablas de usuarios y después por expediente para alumnos internos; no busca por nombres.
