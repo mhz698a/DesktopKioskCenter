@@ -88,26 +88,31 @@ Endpoint autenticado y restringido a una lista permitida de métodos de escritur
 
 Las peticiones de sincronización requieren encabezados HMAC con identidad del nodo, marca temporal, nonce y firma del cuerpo. Se rechazan nonces repetidos, peticiones fuera de la ventana temporal y nodos que no sean la réplica emparejada.
 
-**Promoción manual durante una caída**
+### Configuración y administración de los centros
 
-La réplica puede asumir la autoridad aunque la computadora principal esté apagada y no pueda arrancar. En **Sincronización** se habilita **Promover a principal temporal** únicamente después de que la sincronización inicial terminó, existe al menos una sincronización confirmada, el último contacto supera el umbral de desconexión y no hay eventos locales pendientes.
+En una instalación nueva, la ventana **Administración de centros** muestra una sola acción: **Configurar este centro**. El asistente permite elegir si esta computadora será el centro principal o si se vinculará como centro de respaldo. El centro principal genera un código de un solo uso; el centro de respaldo solicita únicamente la dirección IPv4 y el código. El puerto del servicio es fijo (7085) y no se configura desde la interfaz.
 
-Antes de confirmar se muestra la hora de la última sincronización y la última secuencia aplicada. Los registros confirmados por el principal después de ese momento no están en la réplica y no pueden recuperarse si el disco del principal no está disponible. La promoción incrementa la generación de autoridad (`epoch`), convierte la réplica en principal y abre su base local a todas las escrituras: usuarios, catálogos, equipos, logs y estados de kioscos.
+Durante la operación normal, el panel muestra la función de este equipo, el centro emparejado, su conexión y la última sincronización. No expone botones independientes para crear grupos, cambiar roles o reintegrar nodos.
 
-Después de promover, desde **Equipos > Enviar IP a todas las PCs** se distribuye el nuevo orden de centros. Cada kiosco guarda las IP principal/secundaria y `cluster_epoch` en `%APPDATA%\\DesktopKiosk\\settings.ini`. En cada llamada central envía `X-Center-Epoch`. Un centro que pertenece a una generación más antigua devuelve HTTP 409 con `error=center_epoch_stale`; DesktopKiosk solo ante esa respuesta específica intenta el siguiente centro. No repite una mutación ante un error HTTP normal.
+En un equipo que conserva el rol principal, **Comprobar centro emparejado** consulta el estado del otro centro. Solo cuando confirma el mismo grupo, las identidades emparejadas y una generación de autoridad superior aparece **Sincronizar con el centro activo**. La sincronización crea un respaldo SQLite antes de sustituir los datos locales.
 
-**Reintegración del principal anterior**
+### Promoción manual durante una caída
 
-La computadora anterior debe permanecer apagada o físicamente aislada de la red de kioscos hasta completar este procedimiento. En ella se abre **Sincronización > Reintegrar como réplica**, se indica la dirección del principal temporal y se confirma que está aislada. El programa verifica que el destino sea el nodo emparejado, pertenezca al mismo grupo y anuncie una generación superior. Antes de reemplazar datos crea un respaldo de SQLite `*.pre-rejoin-*.sqlite3`; después descarga y aplica un snapshot completo y configura la instalación anterior como réplica.
+Cuando el principal deja de estar disponible, el centro de respaldo muestra **Asumir operación como centro principal** únicamente si terminó la sincronización inicial, existe una sincronización confirmada, el contacto se perdió durante más de seis segundos y no existen cambios pendientes ni conflictos.
 
-Al terminar, el antiguo principal vuelve a reenviar sus escrituras al principal temporal y recibe sus cambios. Se puede distribuir de nuevo la configuración de centros a los kioscos si cambió alguna dirección.
+Antes de confirmar se muestra la hora de la última sincronización. Los registros confirmados después de ese momento podrían no estar incluidos si el disco del principal no está disponible. La promoción incrementa la generación de autoridad (\`epoch\`) y convierte el centro de respaldo en el principal activo.
 
-**Regresar la autoridad a la PC original (opcional)**
+Después de promover, desde **Equipos > Enviar IP a todas las PCs** se distribuye el nuevo orden de centros. Cada kiosco guarda las direcciones principal/secundaria y \`cluster_epoch\` en \`%APPDATA%\\DesktopKiosk\\settings.ini\`. No es necesario editar manualmente las direcciones de cada kiosco. En cada llamada central envía \`X-Center-Epoch\`; un centro con una generación anterior devuelve HTTP 409 con \`error=center_epoch_stale\`, y DesktopKiosk intenta el siguiente centro solo ante ese rechazo específico o un fallo de transporte.
 
-Si se desea que la PC 1 vuelva a ser principal, primero debe estar ya reintegrada como réplica y completamente sincronizada. Apaga o aísla la PC 2; después promueve manualmente la PC 1 desde su diálogo de sincronización. La PC 1 incrementará otra vez `epoch` y podrá distribuir su dirección como principal. Finalmente, en la PC 2 se ejecuta **Reintegrar como réplica** apuntando a la PC 1. La PC 2 verificará la nueva generación, guardará otro respaldo SQLite y descargará el snapshot actual. Así el sistema vuelve a la topología original sin hacer un cambio de autoridad mientras ambos centros están disponibles.
+### Regreso del centro principal original
 
-No se ejecuta failover ni retorno automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige mantener aislado el principal anterior hasta su reintegración para evitar dos autoridades de escritura simultáneas.
+Cuando el centro original vuelve a estar disponible, abre **Administración de centros** en ese equipo y ejecuta **Comprobar centro emparejado**. Si el centro que asumió la operación tiene una generación superior, aparecerá **Sincronizar con el centro activo**. Al terminar, el equipo original queda como centro de respaldo y conserva una copia de seguridad de su base anterior.
 
+Para devolver la autoridad al equipo original, apaga o aísla el centro que asumió la operación. Cuando la desconexión quede confirmada, el centro original habilitará **Asumir operación como centro principal**. Después de promoverlo, vuelve a ejecutar **Equipos > Enviar IP a todas las PCs** para actualizar el orden de los centros en los kioscos.
+
+Cuando el otro equipo vuelva a estar disponible, abre allí **Administración de centros**, pulsa **Comprobar centro emparejado** y, al detectar la autoridad superior, utiliza **Sincronizar con el centro activo**. Así queda nuevamente como respaldo.
+
+No hay failover ni retorno automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige que el centro anterior deje de atender kioscos hasta que se sincronice con la autoridad vigente.
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
 ```json
