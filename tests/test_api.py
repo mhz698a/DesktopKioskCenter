@@ -1,6 +1,8 @@
 """Pruebas del contrato REST sin abrir sockets TCP."""
 import tempfile
 import threading
+import sys
+from types import SimpleNamespace
 import time
 import unittest
 from pathlib import Path
@@ -8,6 +10,7 @@ from unittest.mock import patch
 
 from api_server import ApiServer, create_api_app
 from database import Database
+from sync_engine import SyncEngine, configure_primary, join_primary, load_sync_config
 
 
 class ApiTests(unittest.TestCase):
@@ -56,6 +59,65 @@ class ApiTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 200)
         self.assertIsNotNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
+
+
+    def test_pairing_api_handshake_accepts_pin_and_saves_both_node_identities(self):
+        primary_config_path = Path(self.temp_dir.name) / "pc1-sync.json"
+        replica_config_path = Path(self.temp_dir.name) / "pc2-sync.json"
+        pairing = configure_primary(primary_config_path)
+        primary_config = load_sync_config(primary_config_path)
+        primary_id = primary_config["node_id"]
+
+        engine = SyncEngine(self.db, primary_config_path)
+        pair_client = create_api_app(self.db, sync_engine=engine).test_client()
+
+        class FakeResponse:
+            def __init__(self, response):
+                self.status_code = response.status_code
+                self._response = response
+
+            def json(self):
+                return self._response.get_json()
+
+        def fake_post(url, json, timeout):
+            self.assertEqual(url, "http://192.0.2.10:7085/api/v1/sync/pair")
+            self.assertEqual(timeout, (3, 8))
+            response = pair_client.post("/api/v1/sync/pair", json=json)
+            return FakeResponse(response)
+
+        requests_shim = SimpleNamespace(
+            RequestException=Exception,
+            post=fake_post,
+        )
+        with patch("sync_engine.SYNC_CONFIG_FILE", primary_config_path), \
+             patch(
+                 "api_server.load_sync_config",
+                 side_effect=lambda: load_sync_config(primary_config_path),
+             ), \
+             patch.dict(sys.modules, {"requests": requests_shim}):
+            joined = join_primary(
+                "http://192.0.2.10:7085",
+                pairing["pairing_code"],
+                path=replica_config_path,
+                advertised_url="http://192.0.2.11:7085",
+                preflight_checked=True,
+            )
+
+        saved_primary = load_sync_config(primary_config_path)
+        saved_replica = load_sync_config(replica_config_path)
+        self.assertEqual(joined["primary_node_id"], primary_id)
+        self.assertEqual(saved_primary["peer_node_id"], saved_replica["node_id"])
+        self.assertEqual(saved_primary["peer_url"], "http://192.0.2.11:7085")
+        self.assertEqual(saved_replica["primary_node_id"], primary_id)
+        self.assertEqual(saved_replica["primary_url"], "http://192.0.2.10:7085")
+        self.assertEqual(saved_replica["role"], "replica")
+        self.assertEqual(saved_replica["shared_secret"], saved_primary["shared_secret"])
+        self.assertEqual(saved_primary["pairing_code"], "")
+        with self.db.connection() as connection:
+            bootstrap = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
+            ).fetchone()
+        self.assertEqual(str(bootstrap[0]), "1")
 
     def test_invalid_center_epoch_header_is_rejected(self):
         with patch("api_server.load_sync_config", return_value={"epoch": 2}):
