@@ -438,6 +438,10 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             )
             if not ok:
                 return jsonify({"ok": False, "message": message}), 403
+            with database.connection() as connection:
+                connection.execute(
+                    "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+                )
             result = {
                 "ok": True,
                 "cluster_id": sync_engine.config["cluster_id"],

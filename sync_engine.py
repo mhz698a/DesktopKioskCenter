@@ -363,7 +363,7 @@ def verify_sync_request(request, config: dict[str, Any], database) -> bool:
         return False
     body = request.get_data(cache=True)
     digest = hashlib.sha256(body).hexdigest()
-    canonical = f"{timestamp}\\n{nonce}\\n{request.method.upper()}\\n{request.path}\\n{digest}"
+    canonical = f"{timestamp}\n{nonce}\n{request.method.upper()}\n{request.path}\n{digest}"
     expected = hmac.new(str(config["shared_secret"]).encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, supplied):
         return False
@@ -605,7 +605,7 @@ class SyncEngine:
         install_sync_schema(database, self.config_path)
 
     def status(self) -> dict[str, Any]:
-        config = load_sync_config(self.config_path)
+        config = dict(self.config) if self.config_path is None else load_sync_config(self.config_path)
         self.config.update(config)
         role = str(config.get("role", "standalone"))
         node_id = str(config.get("node_id", ""))
@@ -773,7 +773,7 @@ class SyncEngine:
             return int(row["value"])
 
     def build_pull_response(self, after_sequence: int, bootstrap: bool, requesting_node: str) -> dict[str, Any]:
-        config = load_sync_config(self.config_path)
+        config = dict(self.config) if self.config_path is None else load_sync_config(self.config_path)
         self.config.update(config)
         role = str(config.get("role") or "")
         expected_peer = (

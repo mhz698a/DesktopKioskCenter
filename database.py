@@ -45,7 +45,8 @@ class Database:
         self.path = Path(db_path) if db_path is not None else DATABASE_FILE
         self.legacy_dir = Path(legacy_dir) if legacy_dir is not None else BASE_DIR
         self.sync_config_path = Path(sync_config_path) if sync_config_path is not None else None
-        # Only the production database participates in remote write forwarding.
+        # Kept for compatibility with older test/devtools code. Writes always
+        # commit to this database; the local outbox handles peer replication.
         self._sync_forwarding_enabled = db_path is None
 
     @contextmanager
