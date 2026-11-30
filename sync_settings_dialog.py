@@ -22,6 +22,7 @@ from sync_engine import (
     configure_primary,
     check_primary_reachable,
     join_primary,
+    forget_paired_center as forget_sync_peer,
     load_sync_config,
     rejoin_as_replica,
     save_sync_config,
@@ -97,6 +98,14 @@ class SyncSettingsDialog(QDialog):
         self.action_button = QPushButton()
         self.action_button.clicked.connect(self.run_context_action)
         layout.addWidget(self.action_button)
+
+        self.forget_button = QPushButton("Olvidar centro emparejado")
+        self.forget_button.setToolTip(
+            "Revoca el equipo anterior y prepara este centro para vincular una PC nueva."
+        )
+        self.forget_button.clicked.connect(self.forget_unreachable_peer)
+        self.forget_button.setVisible(False)
+        layout.addWidget(self.forget_button)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.accept)
@@ -219,6 +228,60 @@ class SyncSettingsDialog(QDialog):
             diagnostic = f"{conflict_count} conflicto(s) pendiente(s) de revisión."
         self.diagnostic_label.setText(diagnostic or "Sin incidencias")
         self.hint_label.setText(hint)
+        self.forget_button.setVisible(
+            bool(paired and has_peer and not status.get("peer_online"))
+        )
+
+    def forget_unreachable_peer(self):
+        config = load_sync_config()
+        role = str(config.get("role") or "standalone")
+        peer_id = (
+            str(config.get("peer_node_id") or "")
+            if role == "primary"
+            else str(config.get("primary_node_id") or "")
+        )
+        if role not in {"primary", "replica"} or not peer_id:
+            QMessageBox.information(
+                self,
+                "Sin centro emparejado",
+                "No hay un equipo emparejado que se pueda olvidar.",
+            )
+            self.refresh_status()
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "Olvidar centro emparejado",
+            "Se revocará la identidad y la clave del equipo anterior. Este equipo conservará "
+            "su base SQLite, sus registros locales y sus cambios pendientes, y generará un PIN "
+            "nuevo para vincular otra PC.\n\n"
+            "El equipo anterior dejará de sincronizarse. Los cambios que sigan guardados "
+            "únicamente en ese equipo no se transferirán al reemplazo.\n\n"
+            "Continúa únicamente cuando el centro anterior esté perdido o haya sido retirado "
+            "de la operación.\n\n¿Olvidar el equipo anterior?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            pairing = forget_sync_peer(self.database)
+            self.engine.config.update(load_sync_config())
+            local_ip = self._local_ip()
+            QMessageBox.information(
+                self,
+                "Centro anterior revocado",
+                "La relación anterior quedó revocada. La base local se conservó.\n\n"
+                f"IP de este centro: {local_ip}\n"
+                f"Nuevo PIN: {pairing['pairing_code'][:3]} {pairing['pairing_code'][3:]}\n\n"
+                "En la PC nueva, selecciona «Vincular este equipo a un centro existente» "
+                "e introduce esta IP y el nuevo PIN. El PIN vence en cinco minutos y solo "
+                "puede utilizarse una vez.",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "No se pudo olvidar el centro", str(exc))
+        self.refresh_status()
 
     def _set_action(self, label, mode, enabled):
         self._action_mode = mode
