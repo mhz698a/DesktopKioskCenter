@@ -449,7 +449,7 @@ class SyncEngineTests(unittest.TestCase):
 
 
     def test_replica_forwards_writes_and_pulls_primary_changes_over_api(self):
-        import requests
+        import sys
         from unittest.mock import Mock, patch
         from api_server import create_api_app
 
@@ -509,9 +509,13 @@ class SyncEngineTests(unittest.TestCase):
             )
             return RequestsResponse(response)
 
-        with patch("sync_engine.SYNC_CONFIG_FILE", config_path), \
-             patch("api_server.load_sync_config", return_value=primary_config), \
-             patch.object(requests, "post", side_effect=route_request):
+        mock_requests = Mock()
+        mock_requests.post.side_effect = route_request
+        mock_requests.RequestException = Exception
+
+        with patch.dict(sys.modules, {"requests": mock_requests}), \
+             patch("sync_engine.SYNC_CONFIG_FILE", config_path), \
+             patch("api_server.load_sync_config", return_value=primary_config):
             # Replica-originated user creation must be committed by the primary
             # and then pulled back into the replica.
             self.replica.add_internal_student({
