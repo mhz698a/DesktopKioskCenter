@@ -59,12 +59,12 @@ class EquipmentTab(QWidget):
         send_ip_all_action.triggered.connect(
             lambda _checked=False: self.send_ip_all_requested.emit()
         )
-        sync_settings_action = toolbar.addAction("Sincronización")
-        sync_settings_action.setToolTip(
+        self.sync_settings_action = toolbar.addAction("Sincronización")
+        self.sync_settings_action.setToolTip(
             "Configura esta instalación como Equipo Único, nodo principal o réplica."
         )
-        sync_settings_action.setStatusTip(sync_settings_action.toolTip())
-        sync_settings_action.triggered.connect(
+        self.sync_settings_action.setStatusTip(self.sync_settings_action.toolTip())
+        self.sync_settings_action.triggered.connect(
             lambda _checked=False: self.sync_settings_requested.emit()
         )
         delete_all_action = toolbar.addAction("Borrar todas las PCs")

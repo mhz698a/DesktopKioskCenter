@@ -8,6 +8,7 @@ from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -55,6 +56,7 @@ class LabWindow(QMainWindow):
 
         nodes = QGridLayout()
         self.node_labels = {}
+        self.node_buttons = {}
         for index, column in ((1, 0), (2, 1)):
             card = QWidget()
             card_layout = QVBoxLayout(card)
@@ -64,8 +66,34 @@ class LabWindow(QMainWindow):
             detail.setWordWrap(True)
             card_layout.addWidget(heading)
             card_layout.addWidget(detail)
+            node_controls = QHBoxLayout()
+            start_node_button = QPushButton("Iniciar")
+            stop_node_button = QPushButton("Detener")
+            restart_node_button = QPushButton("Reiniciar")
+            node_controls.addWidget(start_node_button)
+            node_controls.addWidget(stop_node_button)
+            node_controls.addWidget(restart_node_button)
+            card_layout.addLayout(node_controls)
+            start_node_button.clicked.connect(
+                lambda _checked=False, node=index: self._run_worker(
+                    lambda: self.manager.start_node(node), f"PC{node} iniciado"
+                )
+            )
+            stop_node_button.clicked.connect(
+                lambda _checked=False, node=index: self._run_worker(
+                    lambda: self.manager.stop_node(node), f"PC{node} detenido"
+                )
+            )
+            restart_node_button.clicked.connect(
+                lambda _checked=False, node=index: self._run_worker(
+                    lambda: self.manager.restart_node(node), f"PC{node} reiniciado"
+                )
+            )
             nodes.addWidget(card, 0, column)
             self.node_labels[index] = detail
+            self.node_buttons[index] = (
+                start_node_button, stop_node_button, restart_node_button
+            )
         layout.addLayout(nodes)
 
         self.overall_label = QLabel("Estado: sin escenario")
@@ -182,6 +210,16 @@ class LabWindow(QMainWindow):
             try:
                 state = self.manager.node_status(index)
                 statuses[index] = state
+                running = bool(state.get("running"))
+                isolated = index == self.manager.isolated_primary_index
+                start_button, stop_button, restart_button = self.node_buttons[index]
+                start_button.setEnabled(
+                    self.manager.proxy is not None and not running and not isolated
+                )
+                stop_button.setEnabled(self.manager.proxy is not None and running)
+                restart_button.setEnabled(
+                    self.manager.proxy is not None and running and not isolated
+                )
                 api = state.get("api") or {}
                 age = api.get("last_sync_age_seconds")
                 age_text = f"{age:.1f} s" if isinstance(age, (int, float)) else "sin sincronización"
@@ -258,6 +296,9 @@ class LabWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.refresh_timer.stop()
+        if self.worker is not None and self.worker.isRunning():
+            # Do not race a launch/recovery operation against process cleanup.
+            self.worker.wait()
         self.manager.stop_all()
         event.accept()
 

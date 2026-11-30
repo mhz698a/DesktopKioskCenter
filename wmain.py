@@ -120,7 +120,15 @@ class MainWindow(QMainWindow):
         self.equipment_backend = EquipmentBackend(
             self.equipment_tab, self.threadpool, self, database=self.database
         )
-        self.equipment_tab.sync_settings_requested.connect(self.open_sync_settings)
+        if lab_label:
+            # El panel DevTools administra roles y puertos de sus perfiles. La
+            # configuración normal usa el puerto 7085 y podría apuntar a producción.
+            self.equipment_tab.sync_settings_action.setEnabled(False)
+            self.equipment_tab.sync_settings_action.setToolTip(
+                "La sincronización de este laboratorio se controla desde DesktopKioskCenter DevTools."
+            )
+        else:
+            self.equipment_tab.sync_settings_requested.connect(self.open_sync_settings)
         self.internal_students_backend = InternalStudentsBackend(
             self.internal_students_tab, self.database, self,
             threadpool=self.threadpool,

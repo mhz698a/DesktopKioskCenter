@@ -55,10 +55,15 @@ def validate_lab_profile_path(
     return candidate
 
 
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+def find_free_port(excluded: set[int] | None = None) -> int:
+    excluded = excluded or set()
+    for _attempt in range(100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = int(listener.getsockname()[1])
+        if port not in excluded:
+            return port
+    raise RuntimeError("No se pudo reservar un puerto local exclusivo para DevTools.")
 
 
 def http_json(url: str, timeout: float = 0.5) -> dict[str, Any]:
@@ -253,7 +258,7 @@ class LabManager:
         if self.active_primary_index is None:
             raise RuntimeError("No se ha determinado el centro principal del escenario.")
         active_port = self.ports[self.active_primary_index]
-        self.proxy_port = find_free_port()
+        self.proxy_port = find_free_port(set(self.ports.values()))
         self.proxy = LabProxy(self.proxy_port, "127.0.0.1", active_port)
 
     @property
@@ -317,7 +322,9 @@ class LabManager:
             self.isolated_primary_index = replica_index
 
         self.active_primary_index = primary_index
-        self.ports = {1: find_free_port(), 2: find_free_port()}
+        self.ports = {}
+        for index in (1, 2):
+            self.ports[index] = find_free_port(set(self.ports.values()))
         self._start_proxy()
 
         active_config = self._read_config(primary_index)
@@ -381,6 +388,42 @@ class LabManager:
     def is_running(self, index: int) -> bool:
         process = self.processes.get(index)
         return process is not None and process.poll() is None
+
+    def stop_node(self, index: int) -> None:
+        if index not in (1, 2) or index not in self.profiles:
+            raise ValueError("Selecciona un nodo del escenario activo.")
+        self._stop_process(index)
+
+    def start_node(self, index: int) -> None:
+        if index not in (1, 2) or index not in self.profiles or self.proxy is None:
+            raise RuntimeError("Primero inicia el escenario completo.")
+        if index == self.isolated_primary_index:
+            raise RuntimeError(
+                "El antiguo principal debe permanecer aislado hasta completar su reintegración."
+            )
+        if self.is_running(index):
+            return
+        role = self._read_config(index).get("role")
+        if role == "primary" and index != self.active_primary_index:
+            raise RuntimeError(
+                "Este perfil conserva una autoridad anterior. Usa la acción de reintegración."
+            )
+        if role == "replica" and self.active_primary_index is None:
+            raise RuntimeError("No hay un centro principal activo para iniciar la réplica.")
+        self._start_process(index)
+        self._wait_for_api(index)
+
+    def restart_node(self, index: int) -> None:
+        if index == self.isolated_primary_index:
+            raise RuntimeError(
+                "No se puede reiniciar el antiguo principal antes de reintegrarlo."
+            )
+        if not self.is_running(index):
+            self.start_node(index)
+            return
+        self._stop_process(index)
+        self.start_node(index)
+
 
     def node_status(self, index: int) -> dict[str, Any]:
         if index not in self.profiles:

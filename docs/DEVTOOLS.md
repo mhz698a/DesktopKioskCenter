@@ -6,7 +6,7 @@ DevTools inicia dos procesos independientes de DesktopKioskCenter en una sola co
 
 Instala las dependencias con `python -m pip install -r requirements.txt`. Desde la raíz del repositorio ejecuta `run_devtools.bat` o `python -m devtools.lab_launcher`.
 
-Se abrirá el panel DevTools y, al iniciar el escenario, dos ventanas identificadas como PC1 y PC2. Los puertos se asignan dinámicamente y los servicios se enlazan exclusivamente a 127.0.0.1. El puerto de producción 7085 y el AppData normal no se modifican.
+Se abrirá el panel DevTools y, al iniciar el escenario, dos ventanas identificadas como PC1 y PC2. Cada tarjeta permite iniciar, detener y reiniciar el proceso de ese centro. Los puertos se asignan dinámicamente y los servicios se enlazan exclusivamente a 127.0.0.1. El puerto de producción 7085 y el AppData normal no se modifican. El botón de sincronización de las ventanas PC1/PC2 queda deshabilitado: los roles y las direcciones se administran desde DevTools para evitar apuntar por accidente a un centro de producción.
 
 ## Datos y aislamiento
 
