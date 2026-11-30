@@ -394,13 +394,12 @@ class EquipmentBackend(QObject):
             cQMsgBox.critical(self.view, "Error al obtener las direcciones", str(exc))
             return
 
-        secondary_label = secondary_ip or "sin configurar"
+        alternate_label = secondary_ip or "sin configurar"
         answer = cQMsgBox.question(
             self.view,
             "Enviar direcciones de los centros a todas las PCs",
             f"Se distribuirán estas direcciones a los {len(self.kiosks)} kioscos:\n\n"
-            f"Principal: {primary_ip}\nSecundaria: {secondary_label}\n"
-            f"Generación de autoridad: {cluster_epoch}.\n\n"
+            f"Preferida: {primary_ip}\nAlternativa: {alternate_label}\n\n"
             "Cada equipo guardará ambas direcciones para intentar primero este centro "
             "y recurrir al centro vinculado si no puede establecer conexión. Esta acción no cambia las "
             "direcciones de red de los kioscos. ¿Deseas continuar?",
