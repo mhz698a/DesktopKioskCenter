@@ -447,5 +447,121 @@ class SyncEngineTests(unittest.TestCase):
 
 
 
+
+    def test_replica_forwards_writes_and_pulls_primary_changes_over_api(self):
+        import requests
+        from unittest.mock import Mock, patch
+        from api_server import create_api_app
+
+        config_path = Path(self.temp_dir.name) / "runtime-sync.json"
+        primary_config = {
+            "node_id": "primary-node",
+            "cluster_id": "shared-cluster",
+            "role": "primary",
+            "primary_url": "",
+            "primary_node_id": "primary-node",
+            "peer_node_id": "replica-node",
+            "peer_url": "http://replica.test:7085",
+            "shared_secret": "shared-secret-for-integration-test",
+            "epoch": 1,
+        }
+        replica_config = {
+            "node_id": "replica-node",
+            "cluster_id": "shared-cluster",
+            "role": "replica",
+            "primary_url": "http://primary.test:7085",
+            "primary_node_id": "primary-node",
+            "peer_node_id": "",
+            "peer_url": "",
+            "shared_secret": primary_config["shared_secret"],
+            "epoch": 1,
+        }
+        save_sync_config(replica_config, config_path)
+
+        # Test databases normally disable production forwarding. Enable it here
+        # to exercise the same Database method wrappers used by the application.
+        self.replica._sync_forwarding_enabled = True
+        with self.replica.connection() as connection:
+            connection.execute(
+                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+            )
+
+        primary_sync = SyncEngine(self.primary)
+        primary_sync.config.update(primary_config)
+        app = create_api_app(self.primary, sync_engine=primary_sync)
+        client = app.test_client()
+
+        class RequestsResponse:
+            def __init__(self, response):
+                self.status_code = response.status_code
+                self._response = response
+
+            def json(self):
+                return self._response.get_json()
+
+        def route_request(url, data=None, headers=None, timeout=None, **_kwargs):
+            from urllib.parse import urlsplit
+
+            response = client.post(
+                urlsplit(url).path,
+                data=data,
+                headers=headers,
+            )
+            return RequestsResponse(response)
+
+        with patch("sync_engine.SYNC_CONFIG_FILE", config_path), \
+             patch("api_server.load_sync_config", return_value=primary_config), \
+             patch.object(requests, "post", side_effect=route_request):
+            # Replica-originated user creation must be committed by the primary
+            # and then pulled back into the replica.
+            self.replica.add_internal_student({
+                "nombres": "Alumno desde réplica",
+                "apellidos": "Prueba",
+                "email": "replica.student@example.com",
+                "facultad": "Facultad de Informática",
+                "expediente": "REPLICA-001",
+            })
+            self.assertEqual(
+                [row["email"] for row in self.primary.list_internal_students()],
+                ["replica.student@example.com"],
+            )
+            self.assertEqual(
+                [row["email"] for row in self.replica.list_internal_students()],
+                ["replica.student@example.com"],
+            )
+
+            # Primary-originated user changes must arrive on the next pull.
+            self.primary.add_internal_staff({
+                "nombres": "Personal desde principal",
+                "apellidos": "Prueba",
+                "email": "primary.staff@example.com",
+                "tipo_usuario": "Docente",
+                "facultad": "Facultad de Derecho",
+                "numero_empleado": "778899",
+            })
+            SyncEngine(self.replica).pull_once()
+            self.assertEqual(
+                [row["email"] for row in self.replica.list_internal_staff()],
+                ["primary.staff@example.com"],
+            )
+
+            # The managed equipment list uses the same forwarding path.
+            kiosk = {
+                "id": "replica-kiosk-001",
+                "name": "Kiosco desde réplica",
+                "host": "192.168.1.31",
+                "port": 7085,
+                "token": "shared-token",
+            }
+            self.replica.replace_managed_kiosks([kiosk])
+            self.assertEqual(
+                [row["id"] for row in self.primary.list_managed_kiosks()],
+                ["replica-kiosk-001"],
+            )
+            self.assertEqual(
+                [row["id"] for row in self.replica.list_managed_kiosks()],
+                ["replica-kiosk-001"],
+            )
+
 if __name__ == "__main__":
     unittest.main()
