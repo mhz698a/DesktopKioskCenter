@@ -135,7 +135,7 @@ Cuando el otro centro no responde, aparece **Olvidar centro emparejado**. Al con
 
 La PC anterior deja de estar autorizada porque conserva el secreto antiguo y su identidad ya no coincide con el par registrado. Los eventos que existan únicamente en el equipo perdido no pueden recuperarse desde el centro superviviente.
 
-No hay promoción manual ni failover automático: ambos centros son escritores activos y continúan operando por separado durante una desconexión. Después de un reemplazo, la nueva PC recibe el snapshot y los cambios disponibles en el centro superviviente.
+No hay promoción de roles ni traspaso de autoridad entre centros: ambos son escritores activos y continúan registrando localmente durante una desconexión. DesktopKiosk sí puede cambiar automáticamente a la IP alternativa cuando la dirección preferida no responde de forma segura; esto es una reconexión del cliente, no una promoción ni una transferencia de autoridad. Después de un reemplazo, la nueva PC recibe el snapshot y los cambios disponibles en el centro superviviente.
 
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
