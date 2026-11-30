@@ -448,6 +448,125 @@ class SyncEngineTests(unittest.TestCase):
 
 
 
+    def test_primary_registration_is_queued_while_replica_is_offline_and_replicates_after_reconnect(self):
+        import sys
+        from unittest.mock import Mock, patch
+        from urllib.parse import urlsplit
+
+        from api_server import create_api_app
+
+        primary_config_path = Path(self.temp_dir.name) / "offline-primary-sync.json"
+        replica_config_path = Path(self.temp_dir.name) / "offline-replica-sync.json"
+        secret = "offline-replication-secret-long-enough-for-hmac"
+        primary_config = {
+            "node_id": "offline-primary-node",
+            "cluster_id": "offline-shared-cluster",
+            "role": "primary",
+            "primary_url": "",
+            "primary_node_id": "offline-primary-node",
+            "peer_node_id": "offline-replica-node",
+            "peer_url": "http://replica-offline.test:7085",
+            "shared_secret": secret,
+            "epoch": 1,
+        }
+        replica_config = {
+            "node_id": "offline-replica-node",
+            "cluster_id": "offline-shared-cluster",
+            "role": "replica",
+            "primary_url": "http://primary-offline.test:7085",
+            "primary_node_id": "offline-primary-node",
+            "peer_node_id": "",
+            "peer_url": "",
+            "shared_secret": secret,
+            "epoch": 1,
+        }
+        save_sync_config(primary_config, primary_config_path)
+        save_sync_config(replica_config, replica_config_path)
+
+        # The production Database wrapper is enabled on the primary, but a
+        # primary must commit locally; it must not call the powered-off peer.
+        self.primary._sync_forwarding_enabled = True
+        primary_engine = SyncEngine(self.primary, config_path=primary_config_path)
+        replica_engine = SyncEngine(self.replica, config_path=replica_config_path)
+        with self.replica.connection() as connection:
+            connection.execute(
+                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+            )
+
+        app = create_api_app(self.primary, sync_engine=primary_engine)
+        client = app.test_client()
+        email = "offline.replica.return@example.invalid"
+        payload = {
+            "action": "registro_alumno",
+            "data": {
+                "nombres": "Registro Sin Respaldo",
+                "apellidos": "Prueba Pendiente",
+                "email": email,
+                "facultad": "Facultad de Informática",
+                "expediente": "9081726354",
+            },
+        }
+
+        # PC2 is deliberately absent here: the API must finish the registration
+        # using only PC1's SQLite and durable outbox.
+        with patch("sync_engine.SYNC_CONFIG_FILE", primary_config_path), \
+             patch("api_server.load_sync_config", return_value=primary_config):
+            registered = client.post("/api/v1/users/register/alumno", json=payload)
+
+        self.assertEqual(registered.status_code, 201, registered.get_json())
+        self.assertTrue(registered.get_json()["unlocked"])
+        self.assertEqual(self.primary.list_internal_students()[0]["email"], email)
+
+        pending_entities = {
+            event["entity"] for event in self._events(self.primary)
+        }
+        self.assertTrue({
+            "internal_students", "received_logins", "access_logs"
+        }.issubset(pending_entities))
+
+        class RequestsResponse:
+            def __init__(self, response):
+                self.status_code = response.status_code
+                self._response = response
+
+            def json(self):
+                return self._response.get_json()
+
+        def route_request(url, data=None, headers=None, timeout=None, **_kwargs):
+            response = client.post(
+                urlsplit(url).path,
+                data=data,
+                headers=headers,
+            )
+            return RequestsResponse(response)
+
+        mock_requests = Mock()
+        mock_requests.post.side_effect = route_request
+        mock_requests.RequestException = Exception
+
+        # PC2 is back. Its real pull_once consumes the events through the same
+        # authenticated Flask endpoint and applies them to its own SQLite.
+        with patch.dict(sys.modules, {"requests": mock_requests}), \
+             patch("sync_engine.SYNC_CONFIG_FILE", primary_config_path), \
+             patch("api_server.load_sync_config", return_value=primary_config):
+            applied = replica_engine.pull_once()
+            self.assertGreater(applied, 0)
+            replica_engine.pull_once()  # Acknowledge the newly applied sequence.
+
+        self.assertEqual(
+            [row["email"] for row in self.replica.list_internal_students()],
+            [email],
+        )
+        self.assertEqual(
+            [row["email"] for row in self.replica.list_access_logs()],
+            [email],
+        )
+        self.assertEqual(
+            [row["identifier"] for row in self.replica.list_received_logins()],
+            [email],
+        )
+        self.assertEqual(primary_engine.status()["outbox_events"], 0)
+
     def test_replica_forwards_writes_and_pulls_primary_changes_over_api(self):
         import sys
         from unittest.mock import Mock, patch

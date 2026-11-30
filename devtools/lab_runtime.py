@@ -75,6 +75,32 @@ def http_json(url: str, timeout: float = 0.5) -> dict[str, Any]:
     return payload
 
 
+def http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    timeout: float = 8.0,
+) -> tuple[int, dict[str, Any]]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        result = json.loads(response.read().decode("utf-8"))
+        if not isinstance(result, dict):
+            raise ValueError("El endpoint devolvió una respuesta JSON inesperada.")
+        return int(response.status), result
+
+
 def compare_profile_databases(
     first_database: Path | str,
     second_database: Path | str,
@@ -485,6 +511,110 @@ class LabManager:
             "removed_accesses": int(removed_accesses),
             "removed_logins": int(removed_logins),
         }
+
+    def verify_registration_with_replica_offline(self) -> dict[str, Any]:
+        """Registra un alumno en el principal con PC2 detenida y verifica su réplica al volver."""
+        primary_index = self.active_primary_index
+        if primary_index is None or self.proxy is None or not self.network_enabled:
+            raise RuntimeError("Inicia el escenario y restablece la red antes de probar el registro.")
+        replica_index = 2 if primary_index == 1 else 1
+        replica_config = self._read_config(replica_index)
+        if replica_config.get("role") != "replica":
+            raise RuntimeError("El otro centro no está configurado como réplica del principal activo.")
+        if not self.is_running(primary_index):
+            raise RuntimeError("El centro principal debe estar ejecutándose.")
+
+        token = uuid.uuid4().hex
+        email = f"devtools.offline.{token}@example.invalid"
+        expediente = str(1_000_000_000 + (uuid.uuid4().int % 8_999_999_999))
+        payload = {
+            "action": "registro_alumno",
+            "data": {
+                "nombres": "Prueba DevTools",
+                "apellidos": "Respaldo Apagado",
+                "email": email,
+                "facultad": "Facultad de Informática",
+                "expediente": expediente,
+            },
+        }
+
+        # Detén la réplica antes del POST. La escritura debe confirmarse en el
+        # principal y quedar en su outbox sin esperar ningún ACK del otro nodo.
+        self._stop_process(replica_index)
+        try:
+            status, result = http_post_json(
+                f"http://127.0.0.1:{self.ports[primary_index]}/api/v1/users/register/alumno",
+                payload,
+                timeout=10.0,
+            )
+            if status != 201 or result.get("unlocked") is not True:
+                raise RuntimeError(
+                    result.get("message")
+                    or f"El principal rechazó el registro mientras la réplica estaba apagada (HTTP {status})."
+                )
+
+            with sqlite3.connect(str(self._database_path(primary_index)), timeout=3.0) as connection:
+                saved = connection.execute(
+                    "SELECT 1 FROM internal_students WHERE email=? AND expediente=?",
+                    (email, expediente),
+                ).fetchone()
+                if not saved:
+                    raise RuntimeError(
+                        "El API confirmó el registro, pero el alumno no aparece en SQLite del principal."
+                    )
+                pending = connection.execute(
+                    "SELECT COUNT(*) FROM sync_outbox"
+                ).fetchone()[0]
+            if int(pending) <= 0:
+                raise RuntimeError(
+                    "El alumno quedó en el principal, pero no existe ningún evento pendiente de replicación."
+                )
+        finally:
+            # Reanuda PC2 incluso cuando el POST o la comprobación local fallan.
+            if not self.is_running(replica_index):
+                self.start_node(replica_index)
+
+        deadline = time.monotonic() + 35.0
+        while time.monotonic() < deadline:
+            primary_state = self.node_status(primary_index)
+            replica_state = self.node_status(replica_index)
+            primary_api = primary_state.get("api") or {}
+            replica_api = replica_state.get("api") or {}
+            comparison = self.table_comparison()
+            identical = bool(comparison) and all(item["equal"] for item in comparison)
+            fully_acknowledged = (
+                identical
+                and bool(primary_api.get("peer_online"))
+                and bool(replica_api.get("peer_online"))
+                and bool(replica_api.get("bootstrap_complete"))
+                and int(primary_api.get("outbox_events", 1)) == 0
+                and int(replica_api.get("outbox_events", 1)) == 0
+                and int(primary_api.get("sync_conflicts", 1)) == 0
+                and int(replica_api.get("sync_conflicts", 1)) == 0
+                and int(replica_api.get("last_applied_sequence", -1))
+                    == int(primary_api.get("latest_local_sequence", -2))
+                and not primary_api.get("last_error")
+                and not replica_api.get("last_error")
+            )
+            if fully_acknowledged:
+                with sqlite3.connect(str(self._database_path(replica_index)), timeout=3.0) as connection:
+                    replicated = connection.execute(
+                        "SELECT 1 FROM internal_students WHERE email=? AND expediente=?",
+                        (email, expediente),
+                    ).fetchone()
+                if replicated:
+                    return {
+                        "offline_registration": True,
+                        "email": email,
+                        "expediente": expediente,
+                        "replicated": True,
+                    }
+            time.sleep(0.5)
+
+        raise TimeoutError(
+            "PC2 volvió a conectarse, pero no confirmó la recepción del alumno y la igualdad de las tablas "
+            "en 35 segundos. Consulta el estado y los logs de ambos perfiles."
+        )
 
     def promote_replica(self) -> dict[str, Any]:
         """Aísla el principal, espera la ventana de desconexión y usa la promoción real."""

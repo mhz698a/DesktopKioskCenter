@@ -119,6 +119,9 @@ class LabWindow(QMainWindow):
         self.rejoin_button = QPushButton("Reintegrar antiguo principal")
         self.reset_button = QPushButton("Eliminar escenario")
         self.seed_button = QPushButton("Generar datos de prueba (90 días)")
+        self.offline_registration_button = QPushButton(
+            "Probar registro con PC2 apagada y reconexión"
+        )
         controls.addWidget(self.start_button, 0, 0)
         controls.addWidget(self.stop_button, 0, 1)
         controls.addWidget(self.cut_button, 1, 0)
@@ -127,6 +130,7 @@ class LabWindow(QMainWindow):
         controls.addWidget(self.rejoin_button, 2, 1)
         controls.addWidget(self.reset_button, 3, 0, 1, 2)
         controls.addWidget(self.seed_button, 4, 0, 1, 2)
+        controls.addWidget(self.offline_registration_button, 5, 0, 1, 2)
         layout.addLayout(controls)
 
         self.start_button.clicked.connect(lambda: self._run_worker(self.manager.start_lab, "Escenario iniciado"))
@@ -144,6 +148,12 @@ class LabWindow(QMainWindow):
             lambda: self._run_worker(
                 self.manager.generate_demo_data,
                 "Se generaron los datos de prueba y quedaron en la cola de sincronización",
+            )
+        )
+        self.offline_registration_button.clicked.connect(
+            lambda: self._run_worker(
+                self.manager.verify_registration_with_replica_offline,
+                "El registro se confirmó con PC2 apagada y PC2 lo recibió al reconectarse",
             )
         )
 
@@ -164,6 +174,7 @@ class LabWindow(QMainWindow):
             self.rejoin_button,
             self.reset_button,
             self.seed_button,
+            self.offline_registration_button,
             *(button for controls in self.node_buttons.values() for button in controls),
         ):
             button.setEnabled(not busy)
@@ -191,6 +202,11 @@ class LabWindow(QMainWindow):
                     f".\nRegistros nuevos: {result['generated']} · "
                     f"anteriores reemplazados: {result['removed_accesses']} accesos y "
                     f"{result['removed_logins']} logs"
+                )
+            elif isinstance(result, dict) and result.get("offline_registration"):
+                success_message += (
+                    f".\nCorreo: {result['email']} · Expediente: {result['expediente']} · "
+                    "Verificación en PC2: correcta"
                 )
             QMessageBox.information(self, "DevTools", success_message)
         self.refresh_view()
@@ -340,6 +356,13 @@ class LabWindow(QMainWindow):
         self.seed_button.setEnabled(
             self.manager.active_primary_index is not None
             and self.manager.is_running(self.manager.active_primary_index)
+        )
+        self.offline_registration_button.setEnabled(
+            self.manager.proxy is not None
+            and self.manager.network_enabled
+            and self.manager.active_primary_index is not None
+            and self.manager.is_running(self.manager.active_primary_index)
+            and any(state.get("role") == "replica" for state in statuses.values())
         )
         self.cut_button.setEnabled(self.manager.proxy is not None and self.manager.network_enabled)
         self.restore_button.setEnabled(self.manager.proxy is not None and not self.manager.network_enabled)
