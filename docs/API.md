@@ -26,93 +26,91 @@ La IP del cliente no se envía en el JSON. El servidor usa la IP remota de la co
 
 Todas las rutas POST reciben JSON. Las respuestas de las rutas funcionales contienen `unlocked` y `message`.
 
-## Sincronización de dos centros
+## Sincronización bidireccional de dos centros
 
-El Centro puede ejecutarse como instalación independiente, nodo principal o réplica. El principal conserva la autoridad de escritura; la réplica mantiene una SQLite local y reenvía al principal las operaciones de modificación. Los archivos SQLite nunca se comparten directamente por red.
+El Centro puede operar de forma independiente o emparejado con otro DesktopKioskCenter. Una instalación que inicia el grupo recibe internamente el rol `primary`; la que acepta la invitación recibe `replica`. Estos nombres describen el orden del emparejamiento y **no otorgan una autoridad exclusiva de escritura**. Una vez emparejados, ambos centros son escritores activos: cada uno registra directamente en su propia SQLite y continúa aceptando operaciones aunque el otro no esté disponible. Los archivos SQLite nunca se comparten directamente por red.
+
+Cada escritura local genera un evento en la outbox mediante triggers de SQLite. Los dos centros ejecutan el mismo intercambio autenticado: cada nodo solicita al otro sus eventos posteriores a su cursor y entrega los eventos locales que el par todavía no ha confirmado.
 
 ### Emparejamiento — `POST /api/v1/sync/pair`
 
-El principal genera desde el diálogo **Sincronización** un PIN numérico de seis dígitos. Vence en cinco minutos, permite cinco intentos fallidos y solo se acepta una vez. La réplica primero comprueba `GET /ping` para validar que el servicio REST del principal sea alcanzable; solo entonces solicita el PIN y envía su `node_id` y su dirección LAN anunciada. El principal admite una única réplica emparejada.
-
-El PIN solo autoriza el alta inicial. La clave HMAC no se deriva de esos seis dígitos: el principal genera una clave aleatoria independiente y la entrega a la réplica cuando acepta el emparejamiento.
-
-### Diagnóstico de conectividad TCP 7085
-
-El servidor REST escucha por defecto en `0.0.0.0:7085`, de modo que debe aceptar conexiones desde otras computadoras. Un timeout al abrir `http://IP-DEL-PRINCIPAL:7085/ping` ocurre antes de validar el PIN: revisa que el Centro principal esté abierto, que ambos equipos estén en la misma LAN y que el Firewall de Windows permita conexiones entrantes TCP en el puerto 7085.
-
-En PowerShell **como administrador, en la computadora principal**, crea la regla de entrada:
-
-~~~powershell
-New-NetFirewallRule -DisplayName "DesktopKioskCenter TCP 7085" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -RemoteAddress LocalSubnet -Profile Any
-~~~
-
-En la computadora réplica comprueba la ruta:
-
-~~~powershell
-Test-NetConnection 192.168.1.10 -Port 7085
-~~~
-
-`TcpTestSucceeded` debe ser `True`. También puedes abrir `http://192.168.1.10:7085/ping` en el navegador de la réplica; debe responder `{"status":"ok"}`. Sustituye la dirección de ejemplo por la IP real del principal.
+El centro que inicia el grupo genera desde **Administración de centros** un PIN numérico de seis dígitos. El PIN vence en cinco minutos, bloquea temporalmente después de cinco intentos fallidos y solo se acepta una vez. La otra PC comprueba primero `GET /ping`, solicita el PIN y envía su `node_id` y la dirección LAN anunciada:
 
 ~~~json
 {
-  "node_id": "UUID-DE-LA-REPLICA",
+  "node_id": "UUID-DEL-EQUIPO-NUEVO",
   "pairing_code": "123456",
   "peer_url": "http://192.168.1.11:7085"
 }
 ~~~
 
-La respuesta contiene `cluster_id`, `primary_node_id`, `shared_secret` y `epoch`. `shared_secret` es una clave aleatoria independiente, de alta entropía, que se guarda en AppData de ambos nodos y no vuelve a mostrarse en la interfaz.
+La respuesta contiene `cluster_id`, `primary_node_id`, `shared_secret` y la generación de compatibilidad. El servicio que acepta el PIN asocia la identidad del otro centro y registra la dirección anunciada. El grupo admite un solo par, es decir, dos centros en total.
+
+El PIN únicamente autoriza el alta inicial. La clave HMAC es aleatoria, independiente del PIN y se usa para autenticar el tráfico entre las identidades emparejadas.
+
+### Diagnóstico de conectividad TCP 7085
+
+El servicio REST escucha por defecto en `0.0.0.0:7085`. Antes de validar el PIN, la PC nueva debe poder abrir `http://IP-DEL-CENTRO:7085/ping` y recibir `{"status":"ok"}`. Revisa que ambos equipos estén en la misma LAN y que Windows Firewall permita conexiones TCP entrantes al puerto 7085.
+
+En PowerShell **como administrador, en la PC que recibirá conexiones**, crea la regla de entrada:
+
+~~~powershell
+New-NetFirewallRule -DisplayName "DesktopKioskCenter TCP 7085" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7085 -RemoteAddress LocalSubnet -Profile Any
+~~~
+
+En la otra PC comprueba la ruta:
+
+~~~powershell
+Test-NetConnection 192.168.1.10 -Port 7085
+~~~
+
+`TcpTestSucceeded` debe ser `True`. Sustituye la IP de ejemplo por la dirección real del centro que ya está configurado.
 
 ### Estado local — `GET /api/v1/sync/status`
 
-Devuelve el rol, identidad, secuencia local, secuencia aplicada, estado de bootstrap y si existe un emparejamiento. No expone el secreto de sincronización.
+Devuelve la identidad local, grupo, rol de emparejamiento, URL e identidad del par, estado de contacto, último contacto, último cursor aplicado, secuencia local más reciente, eventos pendientes, conflictos, estado del bootstrap y último error.
 
-### Descargar cambios — `POST /api/v1/sync/pull`
+`peer_online` indica que el centro par ha contactado recientemente; no equivale por sí solo a que las colas estén vacías. Para considerar la sincronización al día, ambos lados deben haber confirmado sus eventos y no deben existir conflictos ni errores pendientes.
 
-Endpoint autenticado entre nodos. La réplica envía su cursor y solicita un snapshot inicial o los eventos posteriores:
+### Intercambio de eventos — `POST /api/v1/sync/pull`
+
+Ambos centros usan este endpoint autenticado. Cada petición identifica el nodo solicitante, el cursor que ya aplicó y si requiere el bootstrap:
 
 ~~~json
 {
-  "node_id": "UUID-DE-LA-REPLICA",
+  "node_id": "UUID-DEL-CENTRO-PAR",
   "after_sequence": 1524,
   "bootstrap": false
 }
 ~~~
 
-El principal responde con un snapshot inicial o un lote ordenado de eventos y el estado temporal de los kioscos. La réplica aplica los eventos en orden dentro de una transacción SQLite y mantiene el cursor local.
+Cuando `bootstrap` es verdadero, el centro remoto entrega un snapshot y las versiones de registros existentes. En el intercambio habitual entrega un lote ordenado de eventos posteriores a `after_sequence`, además de los estados temporales de kioscos. El centro que envía registra el cursor confirmado del par; el receptor aplica eventos dentro de transacciones SQLite y actualiza su cursor.
 
-### Ejecutar modificaciones en el principal — `POST /api/v1/sync/execute`
+Los eventos incluyen identificador único, entidad, operación, clave lógica, nodo de origen y reloj lógico. Las versiones se resuelven de forma determinista con el reloj lógico, el identificador de origen y el identificador del evento. Los eventos duplicados se reconocen por `event_id`.
 
-Endpoint autenticado y restringido a una lista permitida de métodos de escritura. La réplica lo utiliza para que la interfaz y la API local no escriban de manera independiente en su propia base.
+### Compatibilidad — `POST /api/v1/sync/execute`
 
-Las peticiones de sincronización requieren encabezados HMAC con identidad del nodo, marca temporal, nonce y firma del cuerpo. Se rechazan nonces repetidos, peticiones fuera de la ventana temporal y nodos que no sean la réplica emparejada.
+Este endpoint autenticado conserva la lista limitada de operaciones remotas del protocolo anterior. **No es el camino normal de escritura de los centros emparejados actuales**: las operaciones se confirman primero en la SQLite local y se replican mediante outbox/pull. No se debe usar para forzar una autoridad única ni como requisito para que una PC registre mientras el otro centro está desconectado.
 
 ### Configuración y administración de los centros
 
-En una instalación nueva, la ventana **Administración de centros** muestra una sola acción: **Configurar este centro**. El asistente permite elegir si esta computadora será el centro principal o si se vinculará como centro de respaldo. El centro principal genera un código de un solo uso; el centro de respaldo solicita únicamente la dirección IPv4 y el código. El puerto del servicio es fijo (7085) y no se configura desde la interfaz.
+En una instalación nueva, **Administración de centros** permite configurar el primer centro del grupo o vincular el equipo a un centro existente. La PC nueva introduce la dirección IPv4 y el PIN de seis dígitos. El puerto del servicio es fijo (7085) y no se configura desde la interfaz.
 
-Durante la operación normal, el panel muestra la función de este equipo, el centro emparejado, su conexión y la última sincronización. No expone botones independientes para crear grupos, cambiar roles o reintegrar nodos.
+Una vez emparejados, ambos nodos aceptan escrituras locales. El panel muestra el centro par, contacto, última sincronización, cambios pendientes y conflictos. Una pérdida de contacto no bloquea el registro local: los cambios quedan en la outbox hasta recuperar conectividad.
 
-En un equipo que conserva el rol principal, **Comprobar centro emparejado** consulta el estado del otro centro. Solo cuando confirma el mismo grupo, las identidades emparejadas y una generación de autoridad superior aparece **Sincronizar con el centro activo**. La sincronización crea un respaldo SQLite antes de sustituir los datos locales.
+### Olvidar el centro emparejado y sustituir la PC
 
-### Promoción manual durante una caída
+Cuando el otro centro no responde, aparece **Olvidar centro emparejado**. Al confirmar:
 
-Cuando el principal deja de estar disponible, el centro de respaldo muestra **Asumir operación como centro principal** únicamente si terminó la sincronización inicial, existe una sincronización confirmada, el contacto se perdió durante más de seis segundos y no existen cambios pendientes ni conflictos.
+- Se revoca la identidad anterior y se reemplaza el secreto HMAC compartido.
+- Se conserva la identidad y el grupo del centro que permanece, junto con su SQLite, datos locales, outbox, historial de versiones y conflictos.
+- Se descarta el vínculo anterior y se genera un PIN de seis dígitos nuevo.
+- La PC sustituta se vincula con la dirección del centro superviviente y el PIN nuevo.
 
-Antes de confirmar se muestra la hora de la última sincronización. Los registros confirmados después de ese momento podrían no estar incluidos si el disco del principal no está disponible. La promoción incrementa la generación de autoridad (\`epoch\`) y convierte el centro de respaldo en el principal activo.
+La PC anterior deja de estar autorizada porque conserva el secreto antiguo y su identidad ya no coincide con el par registrado. Los eventos que existan únicamente en el equipo perdido no pueden recuperarse desde el centro superviviente.
 
-Después de promover, desde **Equipos > Enviar IP a todas las PCs** se distribuye el nuevo orden de centros. Cada kiosco guarda las direcciones principal/secundaria y \`cluster_epoch\` en \`%APPDATA%\\DesktopKiosk\\settings.ini\`. No es necesario editar manualmente las direcciones de cada kiosco. En cada llamada central envía \`X-Center-Epoch\`; un centro con una generación anterior devuelve HTTP 409 con \`error=center_epoch_stale\`, y DesktopKiosk intenta el siguiente centro solo ante ese rechazo específico o un fallo de transporte.
+No hay promoción manual ni failover automático: ambos centros son escritores activos y continúan operando por separado durante una desconexión. Después de un reemplazo, la nueva PC recibe el snapshot y los cambios disponibles en el centro superviviente.
 
-### Regreso del centro principal original
-
-Cuando el centro original vuelve a estar disponible, abre **Administración de centros** en ese equipo y ejecuta **Comprobar centro emparejado**. Si el centro que asumió la operación tiene una generación superior, aparecerá **Sincronizar con el centro activo**. Al terminar, el equipo original queda como centro de respaldo y conserva una copia de seguridad de su base anterior.
-
-Para devolver la autoridad al equipo original, apaga o aísla el centro que asumió la operación. Cuando la desconexión quede confirmada, el centro original habilitará **Asumir operación como centro principal**. Después de promoverlo, vuelve a ejecutar **Equipos > Enviar IP a todas las PCs** para actualizar el orden de los centros en los kioscos.
-
-Cuando el otro equipo vuelva a estar disponible, abre allí **Administración de centros**, pulsa **Comprobar centro emparejado** y, al detectar la autoridad superior, utiliza **Sincronizar con el centro activo**. Así queda nuevamente como respaldo.
-
-No hay failover ni retorno automático: con solo dos centros una pérdida de comunicación no permite distinguir con certeza entre un equipo apagado y una partición de red. La promoción manual exige que el centro anterior deje de atender kioscos hasta que se sincronice con la autoridad vigente.
 ## Inicio de sesión — `POST /api/v1/auth-client-pc/login`
 
 ```json

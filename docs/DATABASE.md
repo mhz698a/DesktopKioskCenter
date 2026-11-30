@@ -72,17 +72,43 @@ Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de pre
 
 La tabla conserva los datos de configuración. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
 
-### Sincronización entre dos centros
+### Sincronización bidireccional entre dos centros
 
-El archivo `sync_config.json` identifica cada instalación y determina si opera como principal, réplica o independiente. El principal es la única autoridad de escritura. La réplica reenvía los cambios al principal y descarga los eventos confirmados a su SQLite local.
+Cada instalación mantiene su propia base de datos SQLite y su propio archivo `sync_config.json`. La configuración contiene la identidad local (`node_id`), el grupo (`cluster_id`), el rol con el que se inició el emparejamiento, la identidad y URL del centro par y el secreto HMAC. Los valores internos `primary` y `replica` distinguen al centro que inició el emparejamiento del que se vinculó después; **ambos roles pueden escribir en su SQLite local**.
 
-El motor utiliza `sync_outbox`, `sync_inbox`, `sync_peer_state`, `sync_nonces` y `sync_conflicts`. Los triggers generan los eventos de datos dentro de la misma transacción que modifica las tablas compartidas. El receptor aplica los eventos por secuencia e identifica duplicados por `event_id`.
+No existe una SQLite compartida ni una autoridad exclusiva de escritura. Una operación local se confirma en la transacción del centro que la recibió. Los triggers insertan el evento en `sync_outbox`; el replicador de ese centro entrega el evento al par mediante el endpoint autenticado `/api/v1/sync/pull`. En paralelo, el otro centro hace lo mismo en dirección inversa.
 
-La autoridad está versionada mediante `epoch`. Una réplica totalmente sincronizada puede promoverse manualmente después de perder el contacto con el principal; incrementa la generación y comienza a aceptar escrituras en su base local. El principal anterior debe permanecer aislado de los kioscos hasta reintegrarse. La reintegración verifica grupo, identidad y generación del nuevo principal, crea un respaldo SQLite y reemplaza la base antigua con un snapshot completo antes de volver al rol de réplica.
+El motor utiliza estas tablas:
 
-El emparejamiento utiliza un código de un solo uso y autenticación HMAC con marca temporal y nonce. El bootstrap inicial se rechaza cuando la base de la réplica ya contiene usuarios, historial o catálogos personalizados; esos datos deben consolidarse antes del emparejamiento. La configuración local de kioscos de la réplica se sustituye por la lista autorizada del nodo principal. No se copia ni se comparte directamente el archivo SQLite por red.
+- `sync_outbox`: diario local de inserciones, actualizaciones y eliminaciones pendientes de confirmación.
+- `sync_inbox`: identificadores de eventos remotos ya procesados; evita aplicar dos veces el mismo `event_id`.
+- `sync_peer_state`: cursor confirmado por el centro par y hora del último contacto.
+- `sync_nonces`: nonces de peticiones HMAC recientes para rechazar repeticiones.
+- `sync_conflicts`: payload completo y metadatos de cambios que no pudieron aplicarse por una restricción de identidad o unicidad.
+- `sync_record_versions`: versión lógica de cada registro, nodo de origen, evento y marca de eliminación.
+- `sync_meta`: cursor recibido, estado de bootstrap, último error y reloj lógico local.
 
-La promoción de una réplica tras la pérdida permanente del principal es un procedimiento administrativo separado. El cliente DesktopKiosk puede intentar las dos direcciones configuradas, pero no promueve automáticamente una réplica ni permite dos autoridades de escritura.
+Las tablas de usuarios y catálogos sincronizables disponen de `sync_uid`, un identificador lógico estable que permite reconocer el mismo registro aunque sus identificadores SQLite locales sean distintos. El reloj lógico y el nodo de origen permiten que los dos centros resuelvan de forma determinista las actualizaciones concurrentes. Los eventos repetidos se descartan por `event_id`.
+
+#### Bootstrap y conservación de datos
+
+En el emparejamiento inicial, la PC que se vincula solicita un snapshot. La aplicación combina los registros recibidos con sus datos locales; no reemplaza toda la base ni borra los registros ya existentes. Las colisiones con restricciones de unicidad se conservan en `sync_conflicts` con su payload y motivo para revisión. El bootstrap se marca completo cuando el snapshot se ha aplicado correctamente.
+
+Los datos locales y la outbox del centro inicial permanecen intactos. La PC nueva recibe el snapshot del centro al que se conecta y después continúa con el diario incremental. No se copia ni se comparte el archivo SQLite por red.
+
+#### Sustitución de un centro no disponible
+
+Al olvidar un centro emparejado, el centro que permanece invalida la identidad y el secreto HMAC del equipo anterior y emite un PIN nuevo. Conserva su base SQLite, sus eventos pendientes, versiones y conflictos. El estado de cursor del antiguo par se reinicia porque la PC sustituta tendrá una identidad nueva; no se eliminan los eventos locales de la outbox.
+
+El nuevo equipo se vincula como par y realiza su propio bootstrap. El centro anterior deja de estar autenticado y ya no puede entregar eventos. Cualquier cambio que solo estuviera en la SQLite del equipo perdido permanece inaccesible hasta recuperar físicamente esa PC y consolidar sus datos por un procedimiento separado.
+
+#### Disponibilidad y límites
+
+Los dos centros aceptan escrituras durante una desconexión y sincronizan cuando se recupera la comunicación. El estado en línea representa contacto reciente; no confirma que ambas colas estén vacías. Para considerar que están al día deben coincidir las tablas replicadas, no debe haber outbox pendiente ni conflictos sin resolver y ambos cursores deben confirmar el intercambio.
+
+No se utiliza promoción manual de réplica ni un failover hacia una autoridad única. Los roles almacenados identifican la dirección inicial del emparejamiento, no un permiso de escritura. Con solo dos nodos tampoco es posible garantizar consenso durante una partición; cada centro conserva sus escrituras locales y la convergencia se realiza al reconectar.
+
+El estado de kioscos se intercambia como información temporal en los mensajes de sincronización. `kiosk_status_codes` es el catálogo compartido de códigos; `kiosk_heartbeats` conserva en cada instalación el último heartbeat observado por equipo.
 
 ### `kiosk_status_codes` — Catálogo de estados
 
