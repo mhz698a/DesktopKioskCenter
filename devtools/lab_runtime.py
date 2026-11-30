@@ -423,6 +423,16 @@ class LabManager:
         if replica_config.get("role") != "replica" or not self.is_running(replica_index):
             raise RuntimeError("El centro de respaldo debe estar activo y configurado como réplica.")
 
+        differences = [
+            item["table"] for item in self.table_comparison()
+            if not item["equal"]
+        ]
+        if differences:
+            raise RuntimeError(
+                "No se promoverá una réplica con datos divergentes. "
+                "Tablas que todavía difieren: " + ", ".join(differences)
+            )
+
         self.proxy.set_enabled(False)
         self._stop_process(old_index)
         # promote_replica_to_primary rejects promotion while the last pull is fresh.

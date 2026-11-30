@@ -1,6 +1,8 @@
 """Tests for DevTools isolation and database comparison safety."""
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +46,45 @@ class DevToolsPathTests(unittest.TestCase):
                     get_lab_root(),
                     Path(temp_dir) / "DesktopKioskCenter" / "DevLab",
                 )
+
+    def test_const_accepts_an_explicit_isolated_profile(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            profile = Path(temp_dir) / "DesktopKioskCenter" / "DevLab" / "Session-test" / "PC1"
+            environment = os.environ.copy()
+            environment.update({
+                "APPDATA": temp_dir,
+                "XDG_DATA_HOME": temp_dir,
+                "DESKTOPKIOSKCENTER_DEVTOOLS": "1",
+                "DESKTOPKIOSKCENTER_DEVTOOLS_DATA_DIR": str(profile),
+            })
+            result = subprocess.run(
+                [sys.executable, "-c", "from const import APP_DATA_DIR; print(APP_DATA_DIR)"],
+                cwd=Path(__file__).resolve().parents[1],
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(Path(result.stdout.strip()), profile)
+
+    def test_const_rejects_a_profile_outside_devlab(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            environment = os.environ.copy()
+            environment.update({
+                "APPDATA": temp_dir,
+                "XDG_DATA_HOME": temp_dir,
+                "DESKTOPKIOSKCENTER_DEVTOOLS": "1",
+                "DESKTOPKIOSKCENTER_DEVTOOLS_DATA_DIR": str(Path(temp_dir) / "Outside" / "PC1"),
+            })
+            result = subprocess.run(
+                [sys.executable, "-c", "from const import APP_DATA_DIR"],
+                cwd=Path(__file__).resolve().parents[1],
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("fuera de DesktopKioskCenter/DevLab", result.stderr)
 
 
 class DevToolsDatabaseComparisonTests(unittest.TestCase):
