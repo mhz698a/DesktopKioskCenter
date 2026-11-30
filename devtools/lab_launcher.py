@@ -249,7 +249,14 @@ class LabWindow(QMainWindow):
             QMessageBox.critical(self, "DevTools", error)
             self.overall_label.setText("Estado: la operación terminó con error")
         else:
-            if isinstance(result, dict) and "generated" in result:
+            if isinstance(result, str) and self.manager.pairing_code:
+                self.pairing_pin_input.setText(self.manager.pairing_code)
+                success_message += (
+                    f".\nIP de PC1: {self.manager.center_ips[1]}:7085 · "
+                    f"PIN para emparejar PC2: {self.manager.pairing_code[:3]} "
+                    f"{self.manager.pairing_code[3:]} · vence en cinco minutos"
+                )
+            elif isinstance(result, dict) and "generated" in result:
                 success_message += (
                     f".\nRegistros nuevos: {result['generated']} · "
                     f"anteriores reemplazados: {result['removed_accesses']} accesos y "
@@ -370,11 +377,13 @@ class LabWindow(QMainWindow):
         pending_events = int(pc1_api.get("outbox_events", 0)) + int(pc2_api.get("outbox_events", 0))
         conflicts = int(pc1_api.get("sync_conflicts", 0)) + int(pc2_api.get("sync_conflicts", 0))
         content_matches = bool(comparison) and equal_tables == len(comparison)
+        # Persisted pairing information must remain visible when one process
+        # is stopped, so that the operator can replace an unavailable peer.
         paired = (
             statuses.get(1, {}).get("role") in {"primary", "replica"}
             and statuses.get(2, {}).get("role") in {"primary", "replica"}
-            and bool(pc1_api.get("paired"))
-            and bool(pc2_api.get("paired"))
+            and bool(statuses.get(1, {}).get("paired"))
+            and bool(statuses.get(2, {}).get("paired"))
         )
         cursors_match = (
             int(pc1_api.get("last_applied_sequence", -1))

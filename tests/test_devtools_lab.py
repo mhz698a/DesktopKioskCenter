@@ -11,7 +11,10 @@ from unittest.mock import patch
 from devtools.lab_runtime import (
     compare_profile_databases,
     get_lab_root,
+    validate_lab_ip,
     validate_lab_profile_path,
+    LabManager,
+    LAB_SERVICE_IPS,
 )
 from database import Database
 from sync_engine import load_sync_config, save_sync_config
@@ -109,6 +112,42 @@ class DevToolsPathTests(unittest.TestCase):
                     "SELECT value FROM sync_meta WHERE key='node_id'"
                 ).fetchone()
             self.assertEqual(row["value"], "isolated-lab-node")
+
+
+class DevToolsPairingIPTests(unittest.TestCase):
+    def test_lab_ip_accepts_loopback_and_rejects_lan_and_reserved_service_ips(self):
+        self.assertEqual(validate_lab_ip("127.0.0.10"), "127.0.0.10")
+        with self.assertRaises(ValueError):
+            validate_lab_ip("192.168.1.20")
+        with self.assertRaises(ValueError):
+            validate_lab_ip(LAB_SERVICE_IPS[1])
+
+    def test_lab_manager_rejects_duplicate_or_non_loopback_center_ips(self):
+        manager = LabManager()
+        with self.assertRaises(ValueError):
+            manager.set_center_ips("127.0.0.10", "127.0.0.10")
+        with self.assertRaises(ValueError):
+            manager.set_center_ips("192.168.1.20", "127.0.0.11")
+        manager.set_center_ips("127.0.0.20", "127.0.0.21")
+        self.assertEqual(manager.center_url(1), "http://127.0.0.20:7085")
+        self.assertEqual(manager.center_url(2), "http://127.0.0.21:7085")
+
+    def test_ip_check_uses_user_entered_center_urls_and_reports_unreachable_node(self):
+        manager = LabManager()
+        manager.set_center_ips("127.0.0.20", "127.0.0.21")
+        with patch(
+            "devtools.lab_runtime.http_json",
+            side_effect=[{"status": "ok"}, OSError("connection refused")],
+        ) as http:
+            with self.assertRaisesRegex(RuntimeError, "PC2"):
+                manager.check_center_ips("127.0.0.20", "127.0.0.21")
+        self.assertEqual(
+            [call.args[0] for call in http.call_args_list],
+            [
+                "http://127.0.0.20:7085/ping",
+                "http://127.0.0.21:7085/ping",
+            ],
+        )
 
 
 class DevToolsDatabaseComparisonTests(unittest.TestCase):
