@@ -133,7 +133,7 @@ class SyncSettingsDialog(QDialog):
         is_primary = role == "primary"
         is_replica = role == "replica"
         paired = bool(config.get("cluster_id") and config.get("shared_secret"))
-        has_peer = bool(config.get("peer_node_id") or config.get("primary_node_id"))
+        has_peer = bool(config.get("peer_node_id")) if is_primary else bool(config.get("primary_node_id"))
 
         if role == "standalone":
             local_role = "Sin configurar"
@@ -498,6 +498,7 @@ class SyncSettingsDialog(QDialog):
                 return
             config["peer_url"] = peer_url
             save_sync_config(config)
+            self._action_config_key = self._config_key(config)
 
         try:
             peer_url = _fixed_center_url(peer_url)
