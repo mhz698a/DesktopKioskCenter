@@ -234,6 +234,17 @@ class SyncSettingsDialog(QDialog):
 
     def forget_unreachable_peer(self):
         config = load_sync_config()
+        self.engine.config.update(config)
+        current_status = self.engine.status()
+        if current_status.get("peer_online"):
+            QMessageBox.information(
+                self,
+                "El centro volvió a responder",
+                "El equipo emparejado ya está disponible. No se revocó su identidad.",
+            )
+            self.refresh_status()
+            return
+
         role = str(config.get("role") or "standalone")
         peer_id = (
             str(config.get("peer_node_id") or "")
