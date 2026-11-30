@@ -153,12 +153,16 @@ class SyncSettingsDialog(QDialog):
                 else "Centro principal"
             )
             peer_text = self._peer_description(config)
-            connection = "Conectado" if status.get("peer_online") else "Sin contacto reciente"
-            sync_state = (
-                "El respaldo está conectado"
-                if status.get("peer_online")
-                else "No hay sincronización reciente"
-            )
+            if not paired or not has_peer:
+                connection = "Esperando vinculación"
+                sync_state = "Sin respaldo vinculado"
+            else:
+                connection = "Conectado" if status.get("peer_online") else "Sin contacto reciente"
+                sync_state = (
+                    "El respaldo está conectado"
+                    if status.get("peer_online")
+                    else "No hay sincronización reciente"
+                )
 
             if not paired or not has_peer:
                 hint = (
@@ -278,6 +282,9 @@ class SyncSettingsDialog(QDialog):
 
     @staticmethod
     def _peer_description(config):
+        peer_id = config.get("peer_node_id") or config.get("primary_node_id")
+        if not peer_id:
+            return "Sin vincular"
         peer_url = str(
             config.get("peer_url")
             or config.get("primary_url")
@@ -655,8 +662,8 @@ class SyncSettingsDialog(QDialog):
             "Sincronizar con el centro activo",
             "La información local de este equipo será sustituida por la copia vigente "
             "del centro activo. Antes se creará un respaldo automático de la base local.\n\n"
-            "No utilices esta computadora para registrar usuarios ni atender kioscos "
-            "durante la sincronización.\n\n¿Continuar?",
+            "Confirma que este equipo ya no atiende kioscos ni recibe registros. Debe "
+            "permanecer fuera de la operación hasta terminar la sincronización.\n\n¿Continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
