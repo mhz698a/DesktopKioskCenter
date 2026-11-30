@@ -651,10 +651,10 @@ class SyncEngineTests(unittest.TestCase):
 
         # PC1 and PC2 each accept writes while the peer is offline.
         pc1_result = register(
-            primary_client, primary_config, "pc1.local@example.com", "7100000001", "Registro PC1"
+            primary_client, primary_config, "pc1.local@example.com", "7100000001", "Registro Principal"
         )
         pc2_result = register(
-            replica_client, replica_config, "pc2.local@example.com", "7100000002", "Registro PC2"
+            replica_client, replica_config, "pc2.local@example.com", "7100000002", "Registro Secundario"
         )
         self.assertEqual(pc1_result.status_code, 201, pc1_result.get_json())
         self.assertEqual(pc2_result.status_code, 201, pc2_result.get_json())
@@ -663,10 +663,10 @@ class SyncEngineTests(unittest.TestCase):
 
         # A concurrent registration with the same email converges to one row.
         same_pc1 = register(
-            primary_client, primary_config, "shared.person@example.com", "7100000003", "Versión PC1"
+            primary_client, primary_config, "shared.person@example.com", "7100000003", "Versión Uno"
         )
         same_pc2 = register(
-            replica_client, replica_config, "shared.person@example.com", "7100000004", "Versión PC2"
+            replica_client, replica_config, "shared.person@example.com", "7100000004", "Versión Dos"
         )
         self.assertEqual(same_pc1.status_code, 201, same_pc1.get_json())
         self.assertEqual(same_pc2.status_code, 201, same_pc2.get_json())

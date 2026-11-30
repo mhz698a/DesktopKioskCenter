@@ -907,8 +907,9 @@ class SyncEngine:
                         item = dict(raw)
                         if table in SYNC_UID_TABLES and not item.get("sync_uid"):
                             item["sync_uid"] = _stable_sync_uid(table, item)
-                        record_key = str(item.get(primary_key) or "")
-                        if not record_key:
+                        raw_record_key = item.get(primary_key)
+                        record_key = "" if raw_record_key is None else str(raw_record_key)
+                        if record_key == "":
                             raise ValueError(f"El snapshot contiene una clave vacía en {table}.")
                         remote_version = versions_by_key.get((table, record_key), {})
                         remote_tuple = (
