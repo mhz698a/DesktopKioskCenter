@@ -861,19 +861,3 @@ class LabManager:
         self.active_primary_index = None
         self.isolated_primary_index = None
         self.pairing_code = ""
-
-   def reset_session(self) -> None:
-        self.stop_all()
-        if self.session_dir is None:
-            return
-        session = self.session_dir.resolve()
-        validate_lab_profile_path(session / "PC1", self.lab_root)
-        # Delete only this verified Session-* folder, never the production directory.
-        if session.parent != self.lab_root.resolve() or not session.name.startswith("Session-"):
-            raise ValueError("La ruta de sesión no supera la validación de seguridad.")
-        shutil.rmtree(session)
-        self.session_dir = None
-        self.profiles = {}
-        self.ports = {}
-        self.active_primary_index = None
-        self.isolated_primary_index = None
