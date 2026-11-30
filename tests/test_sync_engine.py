@@ -13,6 +13,7 @@ from sync_engine import (
     configure_primary,
     load_sync_config,
     save_sync_config,
+    rejoin_as_replica,
 )
 
 
@@ -257,6 +258,117 @@ class SyncEngineTests(unittest.TestCase):
             self.replica_sync.apply_snapshot(payload)
         self.assertIn("Facultad local pendiente", self.replica.list_faculties())
 
+
+
+    def test_former_primary_rejoins_from_higher_epoch_promoted_peer(self):
+        import requests
+        from unittest.mock import Mock, patch
+
+        config_path = Path(self.temp_dir.name) / "former-primary-sync.json"
+        old_config = load_sync_config(config_path)
+        old_config.update({
+            "node_id": "old-primary-node",
+            "cluster_id": "shared-cluster",
+            "role": "primary",
+            "primary_node_id": "old-primary-node",
+            "peer_node_id": "promoted-node",
+            "peer_url": "http://192.168.1.12:7085",
+            "shared_secret": "shared-secret-for-rejoin-test",
+            "epoch": 1,
+        })
+        save_sync_config(old_config, config_path)
+
+        self.replica.add_internal_student({
+            "nombres": "Registro",
+            "apellidos": "Antiguo",
+            "email": "old.primary@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "OLD-1",
+        })
+        self.primary.add_internal_student({
+            "nombres": "Registro",
+            "apellidos": "Vigente",
+            "email": "current.primary@example.com",
+            "facultad": "Facultad de Informática",
+            "expediente": "NEW-1",
+        })
+        self.primary_sync.config.update({
+            "node_id": "promoted-node",
+            "role": "primary",
+            "cluster_id": "shared-cluster",
+            "peer_node_id": "old-primary-node",
+        })
+        snapshot = self.primary_sync.build_pull_response(
+            after_sequence=0,
+            bootstrap=True,
+            requesting_node="old-primary-node",
+        )
+        remote_status = {
+            "role": "primary",
+            "cluster_id": "shared-cluster",
+            "node_id": "promoted-node",
+            "peer_node_id": "old-primary-node",
+            "epoch": 2,
+        }
+        status_response = Mock(status_code=200)
+        status_response.json.return_value = remote_status
+        snapshot_response = Mock(status_code=200)
+        snapshot_response.json.return_value = snapshot
+
+        with patch("sync_engine.check_primary_reachable", return_value="http://192.168.1.12:7085"), \
+             patch.object(requests, "get", return_value=status_response), \
+             patch.object(requests, "post", return_value=snapshot_response):
+            result = rejoin_as_replica(
+                self.replica,
+                "http://192.168.1.12:7085",
+                config_path,
+            )
+
+        restored_config = load_sync_config(config_path)
+        self.assertEqual(restored_config["role"], "replica")
+        self.assertEqual(restored_config["primary_node_id"], "promoted-node")
+        self.assertEqual(restored_config["epoch"], 2)
+        self.assertEqual(result["epoch"], 2)
+        self.assertTrue(Path(result["backup_path"]).is_file())
+        self.assertEqual(
+            [row["email"] for row in self.replica.list_internal_students()],
+            ["current.primary@example.com"],
+        )
+
+    def test_rejoin_rejects_peer_that_is_not_the_authoritative_primary(self):
+        import requests
+        from unittest.mock import Mock, patch
+
+        config_path = Path(self.temp_dir.name) / "former-primary-invalid-peer.json"
+        config = load_sync_config(config_path)
+        config.update({
+            "node_id": "old-primary-node",
+            "cluster_id": "shared-cluster",
+            "role": "primary",
+            "peer_node_id": "promoted-node",
+            "shared_secret": "shared-secret-for-rejoin-test",
+            "epoch": 1,
+        })
+        save_sync_config(config, config_path)
+        status_response = Mock(status_code=200)
+        status_response.json.return_value = {
+            "role": "replica",
+            "cluster_id": "shared-cluster",
+            "node_id": "promoted-node",
+            "peer_node_id": "old-primary-node",
+            "epoch": 2,
+        }
+
+        with patch("sync_engine.check_primary_reachable", return_value="http://192.168.1.12:7085"), \
+             patch.object(requests, "get", return_value=status_response), \
+             patch.object(requests, "post") as post:
+            with self.assertRaisesRegex(ValueError, "no tiene autoridad principal"):
+                rejoin_as_replica(
+                    self.replica,
+                    "http://192.168.1.12:7085",
+                    config_path,
+                )
+            post.assert_not_called()
 
     def test_replica_can_be_promoted_offline_after_confirmed_sync(self):
         config_path = Path(self.temp_dir.name) / "replica-sync.json"
