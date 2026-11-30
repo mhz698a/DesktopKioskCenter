@@ -940,17 +940,34 @@ def rejoin_as_replica(
         raise SyncUnavailableError(f"No se pudo verificar el nuevo principal: {exc}") from exc
     if status_response.status_code != 200:
         raise SyncUnavailableError(f"El estado del nuevo principal respondió HTTP {status_response.status_code}.")
-    if remote_status.get("role") != "primary":
-        raise ValueError("El centro indicado no tiene autoridad principal.")
+    remote_role = str(remote_status.get("role") or "desconocido")
+    remote_node_id = str(remote_status.get("node_id") or "")
+    remote_peer_id = str(remote_status.get("peer_node_id") or "")
+    remote_epoch = int(remote_status.get("epoch", 0))
+    local_epoch = int(config.get("epoch", 1))
+    if remote_role != "primary":
+        raise ValueError(
+            f"{url} no tiene autoridad principal: informa el rol «{remote_role}» "
+            f"(nodo {remote_node_id or 'sin identidad'}, generación {remote_epoch}). "
+            "Ejecuta la reintegración contra la PC que actualmente aparece como principal."
+        )
     if str(remote_status.get("cluster_id") or "") != str(config.get("cluster_id") or ""):
         raise ValueError("El centro indicado pertenece a otro grupo de sincronización.")
-    if str(remote_status.get("node_id") or "") != expected_primary_id:
-        raise ValueError("El centro indicado no es la réplica emparejada originalmente.")
-    remote_epoch = int(remote_status.get("epoch", 0))
-    if remote_epoch <= int(config.get("epoch", 1)):
+    if remote_node_id != expected_primary_id:
         raise ValueError(
-            "El centro remoto no anuncia una generación de autoridad más reciente. "
-            "No se modificó la base local."
+            "La dirección indicada no corresponde al centro emparejado. "
+            f"Se esperaba el nodo {expected_primary_id} y respondió {remote_node_id or 'sin identidad'}."
+        )
+    if remote_peer_id != str(config.get("node_id") or ""):
+        raise ValueError(
+            "El principal vigente no reconoce a esta instalación como su réplica emparejada. "
+            f"El principal informa peer_node_id={remote_peer_id or 'vacío'} y esta PC es {config.get('node_id')}."
+        )
+    if remote_epoch <= local_epoch:
+        raise ValueError(
+            f"El centro remoto tiene la generación {remote_epoch} y esta PC tiene la {local_epoch}. "
+            "El destino aún no ha asumido una autoridad más reciente. "
+            "Primero debe completarse la promoción del otro centro. No se modificó la base local."
         )
 
     body_obj = {
