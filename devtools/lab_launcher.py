@@ -276,14 +276,18 @@ class LabWindow(QMainWindow):
 
         self.cut_button.setEnabled(self.manager.proxy is not None and self.manager.network_enabled)
         self.restore_button.setEnabled(self.manager.proxy is not None and not self.manager.network_enabled)
+        # La caída puede simularse deteniendo el proceso principal o cortando
+        # la red. En ambos casos la réplica debe poder iniciar la promoción.
         self.promote_button.setEnabled(
             self.manager.proxy is not None
+            and self.manager.active_primary_index is not None
+            and self.manager.isolated_primary_index is None
             and any(
                 state.get("role") == "replica" and state.get("running")
                 for state in statuses.values()
             )
             and any(
-                state.get("role") == "primary" and state.get("running")
+                state.get("role") == "primary"
                 for state in statuses.values()
             )
         )
