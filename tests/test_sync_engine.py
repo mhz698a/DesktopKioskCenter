@@ -28,9 +28,18 @@ class SyncEngineTests(unittest.TestCase):
         self.primary_sync = SyncEngine(self.primary)
         self.primary_sync.config.update({
             "role": "primary",
+            "cluster_id": "sync-engine-test-cluster",
+            "primary_node_id": "primary-node",
             "peer_node_id": "replica-node",
+            "shared_secret": "sync-engine-test-shared-secret-long-enough",
         })
         self.replica_sync = SyncEngine(self.replica)
+        self.replica_sync.config.update({
+            "role": "replica",
+            "cluster_id": "sync-engine-test-cluster",
+            "primary_node_id": "primary-node",
+            "shared_secret": "sync-engine-test-shared-secret-long-enough",
+        })
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -40,7 +49,7 @@ class SyncEngineTests(unittest.TestCase):
         with database.connection() as connection:
             rows = connection.execute(
                 """SELECT sequence, event_id, source_node_id, entity, operation,
-                          record_key, payload, created_at
+                          record_key, payload, logical_clock, created_at
                    FROM sync_outbox WHERE sequence > ? ORDER BY sequence""",
                 (after,),
             ).fetchall()
@@ -53,6 +62,7 @@ class SyncEngineTests(unittest.TestCase):
                 "operation": row["operation"],
                 "record_key": row["record_key"],
                 "payload": json.loads(row["payload"]),
+                "logical_clock": row["logical_clock"],
                 "created_at": row["created_at"],
             }
             for row in rows
@@ -580,6 +590,8 @@ class SyncEngineTests(unittest.TestCase):
         self.assertEqual(primary_engine.status()["outbox_events"], 0)
 
     def test_both_centres_accept_local_registrations_offline_and_reconcile_bidirectionally(self):
+        from unittest.mock import patch
+
         from api_server import create_api_app
         from sync_engine import save_sync_config
 

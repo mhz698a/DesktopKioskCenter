@@ -118,9 +118,15 @@ class DevToolsDatabaseComparisonTests(unittest.TestCase):
             for path in paths:
                 with sqlite3.connect(path) as connection:
                     connection.execute(
-                        "CREATE TABLE faculties (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+                        """CREATE TABLE faculties (
+                               id INTEGER PRIMARY KEY,
+                               name TEXT NOT NULL,
+                               sync_uid TEXT NOT NULL DEFAULT ''
+                           )"""
                     )
-                    connection.execute("INSERT INTO faculties(id, name) VALUES (1, 'Ingeniería')")
+                    connection.execute(
+                        "INSERT INTO faculties(id, name, sync_uid) VALUES (1, 'Ingeniería', 'faculties:ingeniería')"
+                    )
                     connection.execute(
                         """CREATE TABLE kiosk_heartbeats (
                             client_ip TEXT PRIMARY KEY,
