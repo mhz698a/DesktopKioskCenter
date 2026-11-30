@@ -170,6 +170,21 @@ El campo `data.usuario` (o `data.identificador`) puede contener el correo electr
 - Registro nuevo: HTTP 201, `unlocked: true` y `Registro de alumno completado con éxito.`.
 - Nombres y apellidos admiten letras y espacios; expediente solo dígitos.
 
+## Catálogo de facultades — `GET /api/v1/catalog/faculties`
+
+Devuelve el catálogo compartido de facultades para los formularios de alumnos, docentes y administrativos:
+
+~~~json
+{
+  "faculties": [
+    "Facultad de Ingeniería",
+    "Facultad de Filosofía"
+  ]
+}
+~~~
+
+El cliente consulta este endpoint para cargar las opciones vigentes; no requiere reinstalar DesktopKiosk cuando se actualiza el catálogo del Centro.
+
 ## Catálogos externos — `GET /api/v1/catalog/external-users`
 
 El Centro publica las opciones administrables que utilizan los formularios de DesktopKiosk. La respuesta contiene `user_types` (cada tipo incluye `name` y `requires_university`) y `universities`. La opción **Administrar tipos y universidades**, dentro de Usuarios Externos Registrados, permite agregar, renombrar y eliminar ambos catálogos. Los cambios se guardan en la base SQLite de AppData; los kioscos consultan la API y reciben el catálogo vigente al abrir el formulario.
