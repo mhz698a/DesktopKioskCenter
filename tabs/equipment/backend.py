@@ -352,7 +352,7 @@ class EquipmentBackend(QObject):
         )
 
     def _get_center_addresses(self):
-        """Devuelve (principal, secundaria) según el rol configurado en esta PC."""
+        """Devuelve la IP local como preferida y la del centro vinculado como alternativa."""
         main_window = self.parent()
         detect_server_ip = getattr(main_window, "detect_server_ip", None)
         if not callable(detect_server_ip):
@@ -365,21 +365,18 @@ class EquipmentBackend(QObject):
         config = load_sync_config()
         role = config.get("role", "standalone")
         if role == "replica":
-            primary_ip = urlparse(str(config.get("primary_url") or "")).hostname or ""
-            secondary_ip = local_ip
+            alternate_ip = urlparse(str(config.get("primary_url") or "")).hostname or ""
         elif role == "primary":
-            primary_ip = local_ip
-            secondary_ip = urlparse(str(config.get("peer_url") or "")).hostname or ""
+            alternate_ip = urlparse(str(config.get("peer_url") or "")).hostname or ""
         else:
-            primary_ip = local_ip
-            secondary_ip = ""
+            alternate_ip = ""
 
-        if not primary_ip:
-            raise ValueError("No se encuentra configurada la dirección del centro principal.")
-        if secondary_ip == primary_ip:
-            secondary_ip = ""
-        epoch = max(1, int(config.get("epoch", 1)))
-        return primary_ip, secondary_ip, epoch
+        if alternate_ip == local_ip:
+            alternate_ip = ""
+        # Retain the historical epoch field in the payload for older kiosks;
+        # current paired DesktopKiosk clients do not use it as write authority.
+        legacy_epoch = max(1, int(config.get("epoch", 1)))
+        return local_ip, alternate_ip, legacy_epoch
 
     def send_server_ip_to_all(self):
         """Distribuye ambas direcciones del centro a todos los kioscos."""
@@ -404,8 +401,8 @@ class EquipmentBackend(QObject):
             f"Se distribuirán estas direcciones a los {len(self.kiosks)} kioscos:\n\n"
             f"Principal: {primary_ip}\nSecundaria: {secondary_label}\n"
             f"Generación de autoridad: {cluster_epoch}.\n\n"
-            "Cada equipo guardará ambas direcciones para intentar primero el centro principal "
-            "y recurrir al secundario cuando no obtenga conexión. Esta acción no cambia las "
+            "Cada equipo guardará ambas direcciones para intentar primero este centro "
+            "y recurrir al centro vinculado si no puede establecer conexión. Esta acción no cambia las "
             "direcciones de red de los kioscos. ¿Deseas continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
