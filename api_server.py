@@ -64,8 +64,17 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         if not re.fullmatch(r"\d{1,10}", supplied_epoch.strip()):
             return jsonify({"error": "invalid_center_epoch"}), 400
         config = load_sync_config()
-        current_epoch = max(1, int(config.get("epoch", 1)))
         requested_epoch = int(supplied_epoch)
+        # In a paired active-active group, either centre remains a valid writer.
+        # The epoch is retained for client compatibility, but it is not a
+        # single-writer lease and cannot reject a write during a partition.
+        if (
+            config.get("cluster_id")
+            and config.get("shared_secret")
+            and config.get("role") in {"primary", "replica"}
+        ):
+            return None
+        current_epoch = max(1, int(config.get("epoch", 1)))
         if requested_epoch > current_epoch:
             return jsonify({
                 "error": "center_epoch_stale",
@@ -633,8 +642,6 @@ class ApiServer:
         """Marca como offline a los clientes tras cuatro segundos sin heartbeat."""
         while not self._heartbeat_monitor_stop.wait(0.25):
             try:
-                if load_sync_config().get("role") == "replica":
-                    continue
                 self.database.mark_stale_kiosks_offline(timeout_seconds=4.0)
             except Exception:
                 logger.exception("No se pudo actualizar el estado de kioscos inactivos.")

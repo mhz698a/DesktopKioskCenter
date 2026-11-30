@@ -129,11 +129,13 @@ class SyncSettingsDialog(QDialog):
             self._action_config_key = config_key
             self._action_mode = None
 
-        role = config.get("role", "standalone")
-        is_primary = role == "primary"
-        is_replica = role == "replica"
+        role = str(config.get("role") or "standalone")
         paired = bool(config.get("cluster_id") and config.get("shared_secret"))
-        has_peer = bool(config.get("peer_node_id")) if is_primary else bool(config.get("primary_node_id"))
+        has_peer = bool(
+            config.get("peer_node_id") if role == "primary"
+            else config.get("primary_node_id") if role == "replica"
+            else False
+        )
 
         if role == "standalone":
             local_role = "Sin configurar"
@@ -141,116 +143,58 @@ class SyncSettingsDialog(QDialog):
             connection = "No configurada"
             sync_state = "No configurada"
             hint = (
-                "Esta computadora todavía no pertenece a un grupo. "
-                "Configúrala como centro principal o vincúlala a un principal existente."
+                "Configura este equipo como primer centro o vincúlalo con el centro que "
+                "ya contiene la información inicial."
             )
             self._set_action("Configurar este centro", "setup", True)
-
-        elif is_primary:
-            local_role = (
-                "Centro principal activo"
-                if config.get("promotion")
-                else "Centro principal"
-            )
+        elif role in {"primary", "replica"}:
+            local_role = "Centro activo · escritura local"
             peer_text = self._peer_description(config)
-            pending_events = int(status.get("outbox_events", 0))
             if not paired or not has_peer:
-                connection = "Esperando vinculación"
-                sync_state = "Sin respaldo vinculado"
+                connection = "Sin centro emparejado"
+                sync_state = "Sin sincronización"
+                hint = (
+                    "Este centro guarda datos localmente. Vincula el segundo centro "
+                    "para habilitar la replicación bidireccional."
+                )
+                self._set_action(
+                    "Vincular centro par" if role == "primary" else "",
+                    "create_primary" if role == "primary" else None,
+                    role == "primary",
+                )
             else:
-                connection = "Conectado" if status.get("peer_online") else "Sin contacto reciente"
-                if not status.get("peer_online"):
-                    sync_state = "Sin sincronización reciente"
-                elif pending_events:
-                    sync_state = f"{pending_events} cambio(s) pendiente(s) de recibir"
-                else:
+                self._set_action("", None, False)
+                connection = "Conectado" if status.get("peer_online") else "Sin contacto"
+                pending = int(status.get("outbox_events", 0))
+                conflicts = int(status.get("sync_conflicts", 0))
+                bootstrap_complete = bool(status.get("bootstrap_complete"))
+                if not bootstrap_complete:
+                    sync_state = "Sincronización inicial en curso"
+                    hint = (
+                        "La copia inicial todavía no termina. Este centro conserva sus datos "
+                        "locales y los integrará con la información recibida."
+                    )
+                elif conflicts:
+                    sync_state = f"{conflicts} conflicto(s) por revisar"
+                    hint = (
+                        "Ambos centros continúan aceptando registros. Algunos cambios chocaron "
+                        "con restricciones de identidad y quedaron conservados para revisión."
+                    )
+                elif status.get("peer_online") and pending == 0:
                     sync_state = "Al día"
-
-            if not paired or not has_peer:
-                hint = (
-                    "Este centro todavía no tiene un centro de respaldo vinculado. "
-                    "Genera un código para completar la vinculación en la otra computadora."
-                )
-                self._set_action("Vincular centro de respaldo", "create_primary", True)
-            elif self._action_mode == "rejoin":
-                hint = (
-                    "El otro centro tiene una autoridad más reciente y se verificó que "
-                    "pertenece a este mismo grupo. Sincroniza este equipo desde ese centro. "
-                    "La base local se respaldará antes de sustituirse."
-                )
-                self._set_action("Sincronizar con el centro activo", "rejoin", True)
-            elif status.get("peer_online"):
-                hint = (
-                    "El centro de respaldo está conectado y recibe los cambios automáticamente. "
-                    "No se requiere ninguna acción."
-                )
-                self._set_action("", None, False)
-            else:
-                hint = (
-                    "El centro de respaldo no está respondiendo. Comprueba si el otro equipo "
-                    "está disponible y si tiene una autoridad más reciente."
-                )
-                self._set_action("Comprobar centro emparejado", "check_peer", True)
-
-        elif is_replica:
-            local_role = "Centro de respaldo"
-            peer_text = self._peer_description(config)
-            connection = "Conectado" if status.get("peer_online") else "Sin contacto reciente"
-            last_sync_at = float(status.get("last_sync_at") or 0)
-            bootstrap_complete = bool(status.get("bootstrap_complete"))
-            pending = int(status.get("outbox_events", 0))
-            conflicts = int(status.get("sync_conflicts", 0))
-            age_seconds = max(0, time.time() - last_sync_at) if last_sync_at else None
-
-            if not bootstrap_complete:
-                sync_state = "Sincronización inicial incompleta"
-                hint = (
-                    "El centro de respaldo todavía no terminó de recibir la información inicial. "
-                    "No puede asumir la operación."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", False)
-            elif status.get("peer_online"):
-                sync_state = "Al día"
-                hint = (
-                    "El centro principal respondió y la última descarga terminó correctamente. "
-                    "Este equipo permanece como respaldo y recibe los cambios automáticamente."
-                )
-                self._set_action("", None, False)
-            elif not last_sync_at:
-                sync_state = "No hay una sincronización confirmada"
-                hint = (
-                    "No existe una sincronización completa que permita recuperar la operación "
-                    "con seguridad."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", False)
-            elif pending:
-                sync_state = "Hay cambios pendientes"
-                hint = (
-                    "No se puede asumir la operación mientras existan cambios pendientes "
-                    "en este equipo."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", False)
-            elif conflicts:
-                sync_state = "Hay incidencias de sincronización"
-                hint = (
-                    "Hay incidencias sin resolver. Deben revisarse antes de asumir la operación."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", False)
-            elif age_seconds is not None and age_seconds <= 6:
-                sync_state = "Esperando confirmar la desconexión"
-                hint = (
-                    "El centro principal acaba de perder contacto. La recuperación se habilitará "
-                    "cuando la desconexión quede confirmada."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", False)
-            else:
-                sync_state = "Última copia disponible"
-                hint = (
-                    "El centro principal no está disponible. Este equipo puede asumir la operación. "
-                    "Los registros posteriores a la última sincronización podrían no estar incluidos."
-                )
-                self._set_action("Asumir operación como centro principal", "promote", True)
-
+                    hint = (
+                        "Este centro guarda los cambios localmente y los intercambia con el "
+                        "otro centro. Ambos pueden operar por separado si se pierde la conexión."
+                    )
+                elif status.get("peer_online"):
+                    sync_state = f"{pending} cambio(s) pendientes de confirmación"
+                    hint = "Los cambios ya están guardados localmente y se están enviando al otro centro."
+                else:
+                    sync_state = f"{pending} cambio(s) pendientes" if pending else "Sin conexión con el otro centro"
+                    hint = (
+                        "El otro centro no responde. Este equipo sigue aceptando y guardando datos; "
+                        "los enviará automáticamente cuando regrese."
+                    )
         else:
             local_role = "Estado desconocido"
             peer_text = "No disponible"
@@ -264,21 +208,15 @@ class SyncSettingsDialog(QDialog):
         self.connection_label.setText(connection)
         self.sync_label.setText(sync_state)
 
-        last_contact = (
-            status.get("peer_last_seen_at")
-            if is_primary
-            else status.get("last_sync_at")
-        ) or 0
+        last_contact = status.get("peer_last_seen_at") or status.get("last_sync_at") or 0
         self.last_sync_label.setText(
             time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(last_contact))
-            if last_contact
-            else "Sin registro"
+            if last_contact else "Sin registro"
         )
-
         diagnostic = str(status.get("last_error") or "").strip()
         conflict_count = int(status.get("sync_conflicts", 0))
         if conflict_count and not diagnostic:
-            diagnostic = f"{conflict_count} incidencia(s) pendiente(s) de revisión."
+            diagnostic = f"{conflict_count} conflicto(s) pendiente(s) de revisión."
         self.diagnostic_label.setText(diagnostic or "Sin incidencias")
         self.hint_label.setText(hint)
 
@@ -477,9 +415,9 @@ class SyncSettingsDialog(QDialog):
 
         QMessageBox.information(
             self,
-            "Centro de respaldo vinculado",
-            "La vinculación quedó configurada. Este equipo descargará la copia inicial "
-            "y después recibirá los cambios automáticamente.",
+            "Centro vinculado",
+            "La vinculación quedó configurada. Ambos centros pueden guardar datos localmente. "
+            "La copia inicial y los cambios posteriores se intercambiarán automáticamente.",
         )
         self.refresh_status()
 

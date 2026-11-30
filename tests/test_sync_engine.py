@@ -227,7 +227,7 @@ class SyncEngineTests(unittest.TestCase):
         self.assertTrue(self.replica_sync._bootstrap_complete())
         self.assertFalse(self.replica_sync.status()["role"] == "primary")
 
-    def test_snapshot_refuses_to_overwrite_existing_user_data(self):
+    def test_snapshot_merges_without_discarding_local_user_data(self):
         self.replica.add_internal_student({
             "nombres": "Local",
             "apellidos": "Registro",
@@ -235,27 +235,32 @@ class SyncEngineTests(unittest.TestCase):
             "facultad": "Facultad de Filosofía",
             "expediente": "LOCAL-1",
         })
+        self.primary.add_internal_student({
+            "nombres": "Remoto",
+            "apellidos": "Registro",
+            "email": "remote.sync@example.com",
+            "facultad": "Facultad de Derecho",
+            "expediente": "REMOTE-1",
+        })
         payload = self.primary_sync.build_pull_response(
             after_sequence=0,
             bootstrap=True,
             requesting_node="replica-node",
         )
-        with self.assertRaises(BootstrapConflictError):
-            self.replica_sync.apply_snapshot(payload)
+        self.replica_sync.apply_snapshot(payload)
         self.assertEqual(
-            self.replica.list_internal_students()[0]["email"],
-            "local.sync@example.com",
+            {row["email"] for row in self.replica.list_internal_students()},
+            {"local.sync@example.com", "remote.sync@example.com"},
         )
 
-    def test_custom_catalog_also_blocks_destructive_snapshot(self):
+    def test_custom_catalog_is_preserved_during_initial_snapshot_merge(self):
         self.replica.add_faculty("Facultad local pendiente")
         payload = self.primary_sync.build_pull_response(
             after_sequence=0,
             bootstrap=True,
             requesting_node="replica-node",
         )
-        with self.assertRaises(BootstrapConflictError):
-            self.replica_sync.apply_snapshot(payload)
+        self.replica_sync.apply_snapshot(payload)
         self.assertIn("Facultad local pendiente", self.replica.list_faculties())
 
 
@@ -567,124 +572,120 @@ class SyncEngineTests(unittest.TestCase):
         )
         self.assertEqual(primary_engine.status()["outbox_events"], 0)
 
-    def test_replica_forwards_writes_and_pulls_primary_changes_over_api(self):
-        import sys
-        from unittest.mock import Mock, patch
+    def test_both_centres_accept_local_registrations_offline_and_reconcile_bidirectionally(self):
         from api_server import create_api_app
+        from sync_engine import save_sync_config
 
-        config_path = Path(self.temp_dir.name) / "runtime-sync.json"
+        primary_config_path = Path(self.temp_dir.name) / "pc1-sync.json"
+        replica_config_path = Path(self.temp_dir.name) / "pc2-sync.json"
+        secret = "two-way-sync-integration-secret-long-enough"
         primary_config = {
-            "node_id": "primary-node",
-            "cluster_id": "shared-cluster",
+            "node_id": "pc-a",
+            "cluster_id": "two-way-cluster",
             "role": "primary",
             "primary_url": "",
-            "primary_node_id": "primary-node",
-            "peer_node_id": "replica-node",
-            "peer_url": "http://replica.test:7085",
-            "shared_secret": "shared-secret-for-integration-test",
+            "primary_node_id": "pc-a",
+            "peer_node_id": "pc-b",
+            "peer_url": "http://pc-b.test:7085",
+            "shared_secret": secret,
             "epoch": 1,
         }
         replica_config = {
-            "node_id": "replica-node",
-            "cluster_id": "shared-cluster",
+            "node_id": "pc-b",
+            "cluster_id": "two-way-cluster",
             "role": "replica",
-            "primary_url": "http://primary.test:7085",
-            "primary_node_id": "primary-node",
+            "primary_url": "http://pc-a.test:7085",
+            "primary_node_id": "pc-a",
             "peer_node_id": "",
             "peer_url": "",
-            "shared_secret": primary_config["shared_secret"],
+            "shared_secret": secret,
             "epoch": 1,
         }
-        save_sync_config(replica_config, config_path)
+        save_sync_config(primary_config, primary_config_path)
+        save_sync_config(replica_config, replica_config_path)
 
-        # Test databases normally disable production forwarding. Enable it here
-        # to exercise the same Database method wrappers used by the application.
+        # Exercise the production write path: both roles commit to local SQLite.
+        self.primary._sync_forwarding_enabled = True
         self.replica._sync_forwarding_enabled = True
-        with self.replica.connection() as connection:
-            connection.execute(
-                "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
-            )
+        primary_sync = SyncEngine(self.primary, primary_config_path)
+        replica_sync = SyncEngine(self.replica, replica_config_path)
+        for database in (self.primary, self.replica):
+            with database.connection() as connection:
+                connection.execute("UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'")
 
-        primary_sync = SyncEngine(self.primary)
-        primary_sync.config.update(primary_config)
-        app = create_api_app(self.primary, sync_engine=primary_sync)
-        client = app.test_client()
+        primary_client = create_api_app(self.primary, sync_engine=primary_sync).test_client()
+        replica_client = create_api_app(self.replica, sync_engine=replica_sync).test_client()
 
-        class RequestsResponse:
-            def __init__(self, response):
-                self.status_code = response.status_code
-                self._response = response
-
-            def json(self):
-                return self._response.get_json()
-
-        def route_request(url, data=None, headers=None, timeout=None, **_kwargs):
-            from urllib.parse import urlsplit
-
-            response = client.post(
-                urlsplit(url).path,
-                data=data,
-                headers=headers,
-            )
-            return RequestsResponse(response)
-
-        mock_requests = Mock()
-        mock_requests.post.side_effect = route_request
-        mock_requests.RequestException = Exception
-
-        with patch.dict(sys.modules, {"requests": mock_requests}), \
-             patch("sync_engine.SYNC_CONFIG_FILE", config_path), \
-             patch("api_server.load_sync_config", return_value=primary_config):
-            # Replica-originated user creation must be committed by the primary
-            # and then pulled back into the replica.
-            self.replica.add_internal_student({
-                "nombres": "Alumno desde réplica",
-                "apellidos": "Prueba",
-                "email": "replica.student@example.com",
-                "facultad": "Facultad de Informática",
-                "expediente": "REPLICA-001",
-            })
-            self.assertEqual(
-                [row["email"] for row in self.primary.list_internal_students()],
-                ["replica.student@example.com"],
-            )
-            self.assertEqual(
-                [row["email"] for row in self.replica.list_internal_students()],
-                ["replica.student@example.com"],
-            )
-
-            # Primary-originated user changes must arrive on the next pull.
-            self.primary.add_internal_staff({
-                "nombres": "Personal desde principal",
-                "apellidos": "Prueba",
-                "email": "primary.staff@example.com",
-                "tipo_usuario": "Docente",
-                "facultad": "Facultad de Derecho",
-                "numero_empleado": "778899",
-            })
-            SyncEngine(self.replica).pull_once()
-            self.assertEqual(
-                [row["email"] for row in self.replica.list_internal_staff()],
-                ["primary.staff@example.com"],
-            )
-
-            # The managed equipment list uses the same forwarding path.
-            kiosk = {
-                "id": "replica-kiosk-001",
-                "name": "Kiosco desde réplica",
-                "host": "192.168.1.31",
-                "port": 7085,
-                "token": "shared-token",
+        def register(client, config, email, expediente, names):
+            payload = {
+                "action": "registro_alumno",
+                "data": {
+                    "nombres": names,
+                    "apellidos": "Registro Independiente",
+                    "email": email,
+                    "facultad": "Facultad de Informática",
+                    "expediente": expediente,
+                },
             }
-            self.replica.replace_managed_kiosks([kiosk])
-            self.assertEqual(
-                [row["id"] for row in self.primary.list_managed_kiosks()],
-                ["replica-kiosk-001"],
+            with patch("api_server.load_sync_config", return_value=config):
+                return client.post("/api/v1/users/register/alumno", json=payload)
+
+        # PC1 and PC2 each accept writes while the peer is offline.
+        pc1_result = register(
+            primary_client, primary_config, "pc1.local@example.com", "7100000001", "Registro PC1"
+        )
+        pc2_result = register(
+            replica_client, replica_config, "pc2.local@example.com", "7100000002", "Registro PC2"
+        )
+        self.assertEqual(pc1_result.status_code, 201, pc1_result.get_json())
+        self.assertEqual(pc2_result.status_code, 201, pc2_result.get_json())
+        self.assertEqual(len(self.primary.list_internal_students()), 1)
+        self.assertEqual(len(self.replica.list_internal_students()), 1)
+
+        # A concurrent registration with the same email converges to one row.
+        same_pc1 = register(
+            primary_client, primary_config, "shared.person@example.com", "7100000003", "Versión PC1"
+        )
+        same_pc2 = register(
+            replica_client, replica_config, "shared.person@example.com", "7100000004", "Versión PC2"
+        )
+        self.assertEqual(same_pc1.status_code, 201, same_pc1.get_json())
+        self.assertEqual(same_pc2.status_code, 201, same_pc2.get_json())
+
+        pc1_stream = primary_sync.build_pull_response(
+            after_sequence=0, bootstrap=False, requesting_node="pc-b"
+        )
+        pc2_stream = replica_sync.build_pull_response(
+            after_sequence=0, bootstrap=False, requesting_node="pc-a"
+        )
+        primary_sync.apply_events(pc2_stream.get("events", []), pc2_stream.get("heartbeats", []))
+        replica_sync.apply_events(pc1_stream.get("events", []), pc1_stream.get("heartbeats", []))
+
+        primary_cursor = int(primary_sync.status()["last_applied_sequence"])
+        replica_cursor = int(replica_sync.status()["last_applied_sequence"])
+        primary_sync.build_pull_response(
+            after_sequence=replica_cursor, bootstrap=False, requesting_node="pc-b"
+        )
+        replica_sync.build_pull_response(
+            after_sequence=primary_cursor, bootstrap=False, requesting_node="pc-a"
+        )
+
+        def normalized(database):
+            return sorted(
+                (row["email"], row["nombres"], row["expediente"])
+                for row in database.list_internal_students()
             )
-            self.assertEqual(
-                [row["id"] for row in self.replica.list_managed_kiosks()],
-                ["replica-kiosk-001"],
-            )
+
+        self.assertEqual(normalized(self.primary), normalized(self.replica))
+        self.assertEqual(
+            len([row for row in self.primary.list_internal_students()
+                 if row["email"] == "shared.person@example.com"]),
+            1,
+        )
+        self.assertEqual(primary_sync.status()["outbox_events"], 0)
+        self.assertEqual(replica_sync.status()["outbox_events"], 0)
+
+
 
 if __name__ == "__main__":
     unittest.main()

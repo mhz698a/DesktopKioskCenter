@@ -2040,24 +2040,11 @@ class Database:
             }
 
 
-# Route mutating operations from a configured replica through the primary API.
-# Read methods continue to use the local replicated SQLite database.
+# Both paired centres commit mutations to their own SQLite database.
+# The row triggers append each committed change to the local outbox, which is
+# replicated bidirectionally when the peer becomes reachable.
 def _install_remote_write_forwarders():
-    from functools import wraps
-    from sync_engine import REMOTE_WRITE_METHODS, forward_database_write, load_sync_config
-
-    for method_name in REMOTE_WRITE_METHODS:
-        original = getattr(Database, method_name)
-
-        @wraps(original)
-        def forwarded(self, *args, __method=method_name, __original=original, **kwargs):
-            if getattr(self, "_sync_forwarding_enabled", False):
-                config = load_sync_config()
-                if config.get("role") == "replica":
-                    return forward_database_write(self, __method, args, kwargs)
-            return __original(self, *args, **kwargs)
-
-        setattr(Database, method_name, forwarded)
+    return
 
 
 _install_remote_write_forwarders()

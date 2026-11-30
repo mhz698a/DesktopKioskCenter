@@ -35,6 +35,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()["error"], "center_epoch_stale")
         self.assertIsNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
 
+    def test_paired_replica_accepts_newer_kiosk_epoch_as_local_writer(self):
+        active_replica = {
+            "node_id": "pc-b",
+            "cluster_id": "shared-cluster",
+            "role": "replica",
+            "primary_node_id": "pc-a",
+            "primary_url": "http://pc-a.test:7085",
+            "shared_secret": "shared-secret-for-test",
+            "epoch": 1,
+        }
+        with patch("api_server.load_sync_config", return_value=active_replica):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "7"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
+
     def test_invalid_center_epoch_header_is_rejected(self):
         with patch("api_server.load_sync_config", return_value={"epoch": 2}):
             response = self.client.post(
