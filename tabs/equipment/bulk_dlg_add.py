@@ -10,8 +10,12 @@ from const import DEFAULT_TOKEN, Kiosk
 
 
 class KioskDialog(cQDlg):
-    def __init__(self, parent=None, kiosk: Kiosk | None = None):
+    def __init__(
+        self, parent=None, kiosk: Kiosk | None = None, *, on_submit=None
+    ):
         super().__init__(parent)
+        self.on_submit = on_submit
+        self.submit_result = None
         self.setWindowTitle("Agregar equipo" if kiosk is None else "Editar equipo")
         self.name = QLineEdit(self)
         self.host = QLineEdit(self)
@@ -35,6 +39,9 @@ class KioskDialog(cQDlg):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_button is not None:
+            cancel_button.setText("Cancelar")
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
@@ -56,4 +63,18 @@ class KioskDialog(cQDlg):
             cQMsgBox.warning(self, "Validación", "La IP o host es obligatorio.")
             self.host.setFocus()
             return
+
+        if self.on_submit is not None:
+            try:
+                result = self.on_submit(self.get_kiosk())
+            except Exception as exc:
+                cQMsgBox.critical(
+                    self, "Error al guardar",
+                    f"El equipo no se guardó. Corrige el problema o pulsa Cancelar.\n\n{exc}",
+                )
+                return
+            if result is None or result is False:
+                return
+            self.submit_result = result
+
         super().accept()

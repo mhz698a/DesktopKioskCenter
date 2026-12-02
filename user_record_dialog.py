@@ -30,10 +30,13 @@ TIPOS_USUARIO = [name for name, _required in EXTERNAL_USER_TYPE_DEFAULTS]
 class UserRecordDialog(cQDlg):
     def __init__(
         self, title, fields, parent=None, *, faculties=None, user_type_options=None,
-        universities=None, university_required_types=None, optional_fields=None
+        universities=None, university_required_types=None, optional_fields=None,
+        on_submit=None,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.on_submit = on_submit
+        self.submit_result = None
         self.setMinimumWidth(520)
         self.fields = fields
         self.optional_fields = {str(key) for key in (optional_fields or set())}
@@ -83,6 +86,9 @@ class UserRecordDialog(cQDlg):
         buttons.rejected.connect(self.reject)
         self.accept_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.accept_button.setText("Registrar")
+        cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_button is not None:
+            cancel_button.setText("Cancelar")
         self.accept_button.setEnabled(False)
 
         layout = QVBoxLayout(self)
@@ -248,5 +254,18 @@ class UserRecordDialog(cQDlg):
                 )
                 self.inputs[key].setFocus()
                 return
+
+        if self.on_submit is not None:
+            try:
+                result = self.on_submit(self.get_record())
+            except Exception as exc:
+                cQMsgBox.critical(
+                    self, "No se pudo guardar",
+                    f"El registro no se guardó. Corrige el problema o pulsa Cancelar.\n\n{exc}",
+                )
+                return
+            if result is None or result is False:
+                return
+            self.submit_result = result
 
         super().accept()
