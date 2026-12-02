@@ -92,7 +92,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             simulated_ip = str(request.headers.get("X-DevTools-Client-IP") or "").strip()
             try:
                 parsed = ipaddress.ip_address(simulated_ip)
-                if parsed.version == 4 and parsed.is_loopback:
+                if parsed.version == 4 and str(parsed) in {"127.0.0.12", "127.0.0.13"}:
                     return str(parsed)
             except ValueError:
                 pass
