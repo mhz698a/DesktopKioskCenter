@@ -194,6 +194,23 @@ class SyncEngineTests(unittest.TestCase):
         self.assertEqual(self.replica_sync.apply_events([event]), 0)
         self.assertEqual(len(self.replica.list_internal_students()), 1)
 
+    def test_kiosk_institutional_email_setting_is_replicated(self):
+        self.primary.set_show_institutional_email(True)
+        first_batch = self._events(self.primary)
+        self.assertEqual(len(first_batch), 1)
+        self.assertEqual(first_batch[0]["entity"], "kiosk_settings")
+        self.assertEqual(first_batch[0]["operation"], "insert")
+
+        self.assertEqual(self.replica_sync.apply_events(first_batch), 1)
+        self.assertTrue(self.replica.get_show_institutional_email())
+
+        self.primary.set_show_institutional_email(False)
+        second_batch = self._events(self.primary, after=1)
+        self.assertEqual(len(second_batch), 1)
+        self.assertEqual(second_batch[0]["entity"], "kiosk_settings")
+        self.assertEqual(self.replica_sync.apply_events(second_batch), 1)
+        self.assertFalse(self.replica.get_show_institutional_email())
+
     def test_managed_kiosk_configuration_is_replicated(self):
         kiosk = {
             "id": "kiosk-stable-id",

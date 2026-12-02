@@ -57,7 +57,11 @@ class UserRecordDialog(cQDlg):
         for key, label in fields:
             widget = self._create_field(key)
             self.inputs[key] = widget
-            marker = " (opcional)" if key in self.optional_fields else " *"
+            marker = (
+                " (según tipo)" if key == "universidad"
+                else " (opcional)" if key in self.optional_fields
+                else " *"
+            )
             form.addRow(f"{label}{marker}:", widget)
             if isinstance(widget, QLineEdit):
                 widget.textChanged.connect(self._update_accept_state)

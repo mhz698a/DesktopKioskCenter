@@ -110,7 +110,7 @@ class ExternalUsersBackend(QObject):
         try:
             new_id = self.database.add_external_user(dialog.get_record())
         except sqlite3.IntegrityError:
-            cQMsgBox.warning(self.view, "Email duplicado", "Ya existe un usuario con ese email.")
+            cQMsgBox.warning(self.view, "Correo duplicado", "Ya existe un usuario con ese correo electrónico.")
             return
         except (sqlite3.Error, OSError, ValueError) as exc:
             cQMsgBox.critical(self.view, "Error de base de datos", f"No se pudo guardar el usuario en SQLite.\n\n{exc}")
@@ -127,7 +127,7 @@ class ExternalUsersBackend(QObject):
         try:
             updated = self.database.update_external_user(self._selected_id, self.view.editor_panel.get_record())
         except sqlite3.IntegrityError:
-            cQMsgBox.warning(self.view, "Email duplicado", "Ya existe otro usuario con ese email.")
+            cQMsgBox.warning(self.view, "Correo duplicado", "Ya existe otro usuario con ese correo electrónico.")
             return
         except (sqlite3.Error, OSError, ValueError) as exc:
             cQMsgBox.critical(self.view, "Error de base de datos", f"No se pudieron guardar los cambios.\n\n{exc}")
