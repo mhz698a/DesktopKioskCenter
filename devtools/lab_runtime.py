@@ -431,6 +431,8 @@ class LabManager:
     def _start_client_process(self, index: int) -> None:
         if self.client_executable is None:
             raise RuntimeError("Selecciona primero DesktopKiosk.exe.")
+        # Reclaim a log handle from a process that exited outside DevTools.
+        self._stop_client_process(index)
         profile = self._client_profile_path(index)
         environment = self._client_environment(index)
         log_path = profile / "desktopkiosk.log"
