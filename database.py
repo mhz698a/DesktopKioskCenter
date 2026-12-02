@@ -1392,9 +1392,8 @@ class Database:
         value = "1" if bool(enabled) else "0"
         with self.connection() as connection:
             connection.execute(
-                """INSERT INTO kiosk_settings (setting_key, setting_value)
-                   VALUES ('show_institutional_email', ?)
-                   ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value""",
+                """INSERT OR REPLACE INTO kiosk_settings (setting_key, setting_value)
+                   VALUES ('show_institutional_email', ?)""",
                 (value,),
             )
         return bool(enabled)
