@@ -355,6 +355,76 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(staff.status_code, 200)
         self.assertEqual(public.status_code, 200)
 
+    def test_uaq_login_requires_matching_institutional_email_when_setting_is_enabled(self):
+        self.db.add_internal_student({
+            "nombres": "Ana", "apellidos": "Correo",
+            "email": "ana.correo@uaq.mx",
+            "facultad": "Facultad de Informática", "expediente": "710001",
+        })
+        self.db.add_internal_staff({
+            "nombres": "Luis", "apellidos": "Institucional",
+            "email": "luis.institucional@uaq.mx",
+            "tipo_usuario": "Docente",
+            "facultad": "Facultad de Ingeniería",
+            "numero_empleado": "720002",
+        })
+        self.db.set_show_institutional_email(True)
+
+        student_without_email = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {"categoria": "alumnos_uaq", "identificador": "710001"},
+        })
+        self.assertEqual(student_without_email.status_code, 400)
+        self.assertIn("Correo Institucional", student_without_email.get_json()["message"])
+
+        staff_without_email = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {"categoria": "personal_uaq", "identificador": "720002"},
+        })
+        self.assertEqual(staff_without_email.status_code, 400)
+        self.assertIn("Correo Institucional", staff_without_email.get_json()["message"])
+
+        invalid_email = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "categoria": "alumnos_uaq",
+                "identificador": "710001",
+                "email": "no-es-correo",
+            },
+        })
+        self.assertEqual(invalid_email.status_code, 400)
+
+        mismatched_email = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "categoria": "alumnos_uaq",
+                "identificador": "710001",
+                "email": "otra.persona@uaq.mx",
+            },
+        })
+        self.assertEqual(mismatched_email.status_code, 401)
+
+        student = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "categoria": "alumnos_uaq",
+                "identificador": "710001",
+                "email": "ANA.CORREO@UAQ.MX",
+            },
+        })
+        staff = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "categoria": "personal_uaq",
+                "identificador": "720002",
+                "email": "luis.institucional@uaq.mx",
+            },
+        })
+        self.assertEqual(student.status_code, 200)
+        self.assertTrue(student.get_json()["unlocked"])
+        self.assertEqual(staff.status_code, 200)
+        self.assertTrue(staff.get_json()["unlocked"])
+
     def test_login_unknown_returns_401_and_registered_returns_200(self):
         payload = {"action": "unlock_login", "data": {"usuario": "123456", "contrasena": ".123456"}}
         unknown = self.client.post("/api/v1/auth-client-pc/login", json=payload)

@@ -169,6 +169,18 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             return error
 
         category = str(data.get("categoria", data.get("tipo_usuario", "")) or "").strip()
+        institutional_email_required = (
+            category in {"alumnos_uaq", "personal_uaq"}
+            and database.get_show_institutional_email()
+        )
+        institutional_email = str(data.get("email", "") or "").strip()
+        if institutional_email_required and not EMAIL_RE.fullmatch(institutional_email):
+            return response(
+                False,
+                "El Correo Institucional es obligatorio y debe ser válido mientras el campo esté habilitado.",
+                400,
+            )
+
         if category:
             identifier = str(
                 data.get("identificador")
@@ -202,6 +214,14 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             if not identifier:
                 return response(False, "El expediente, número de empleado o correo electrónico es obligatorio.", 400)
             user = database.find_registered_user(identifier)
+
+        if institutional_email_required and user is not None:
+            stored_email = str(user.get("email") or "").strip()
+            if (
+                not stored_email
+                or institutional_email.casefold() != stored_email.casefold()
+            ):
+                user = None
 
         if user is None:
             safe_request_log(identifier, category, "unlock_login", "no registrado", LOGIN_UNKNOWN_MESSAGE)

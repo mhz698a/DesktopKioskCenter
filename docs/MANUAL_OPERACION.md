@@ -132,7 +132,7 @@ En los editores de alumnos y de personal, selecciona un registro existente, elig
 
 ### Opciones de los kioscos
 
-En **Equipos > Opciones del kiosco** puedes activar o desactivar **Mostrar Correo Institucional en las categorías UAQ**. La opción está desactivada de forma predeterminada y se replica al centro emparejado. Cuando se activa, los kioscos muestran el correo institucional en los formularios y en el inicio de sesión de **Alumnos UAQ** y **Docentes/Administrativos UAQ**. El correo sigue siendo opcional en ambas categorías. Público General utiliza nombres, apellidos y correo electrónico personal, que es obligatorio.
+En **Equipos > Opciones del kiosco** puedes activar o desactivar **Mostrar Correo Institucional en las categorías UAQ**. La opción está desactivada de forma predeterminada y se replica al centro emparejado. Cuando se activa, los kioscos muestran el correo institucional en los formularios y en el inicio de sesión de **Alumnos UAQ** y **Docentes/Administrativos UAQ**. En el inicio de sesión, el correo debe completarse y coincidir con el que está guardado en el registro; si la opción está desactivada, basta el expediente o número de empleado. En los formularios de registro del kiosco, el correo institucional continúa siendo opcional. Público General utiliza nombres, apellidos y correo electrónico personal, que es obligatorio.
 
 El inicio de sesión no solicita contraseña. Alumnos UAQ utilizan expediente; Docentes/Administrativos UAQ utilizan número de empleado; Público General utiliza nombres, apellidos y correo electrónico personal.
 
