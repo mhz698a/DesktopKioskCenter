@@ -125,6 +125,7 @@ genera el instalador con Inno Setup y publica el archivo
 El artefacto de Actions se conserva durante 14 días. La instalación requiere
 permisos de administrador porque configura el certificado y la regla de firewall.
 
-## DevTools de sincronización
 
-La herramienta para ejecutar dos centros aislados en una PC está descrita en [docs/DEVTOOLS.md](docs/DEVTOOLS.md). Se inicia con `run_devtools.bat` o `python -m devtools.lab_launcher`.
+## Manual de usuario
+
+Consulta el [Manual de usuario de DesktopKioskCenter](docs/Manual_de_usuario_DesktopKioskCenter.md) para los procedimientos de operación y administración del centro.
