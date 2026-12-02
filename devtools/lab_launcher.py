@@ -7,6 +7,8 @@ import traceback
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
+    QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -46,7 +48,7 @@ class LabWindow(QMainWindow):
         self.worker = None
         self._busy = False
         self.setWindowTitle("DesktopKioskCenter DevTools")
-        self.resize(1000, 690)
+        self.resize(1080, 850)
 
         central = QWidget(self)
         layout = QVBoxLayout(central)
@@ -124,6 +126,75 @@ class LabWindow(QMainWindow):
                 start_node_button, stop_node_button, restart_node_button
             )
         layout.addLayout(nodes)
+
+        clients_group = QGroupBox("Clientes simulados · DesktopKiosk real")
+        clients_layout = QVBoxLayout(clients_group)
+        executable_row = QHBoxLayout()
+        self.client_executable_input = QLineEdit()
+        self.client_executable_input.setPlaceholderText("Selecciona DesktopKiosk.exe")
+        self.client_executable_input.setToolTip(
+            "Se ejecuta el cliente real; sus archivos, AppData y WebView2 se aíslan en la sesión DevLab."
+        )
+        self.client_browse_button = QPushButton("Examinar…")
+        executable_row.addWidget(self.client_executable_input, 1)
+        executable_row.addWidget(self.client_browse_button)
+        clients_layout.addLayout(executable_row)
+
+        launch_row = QHBoxLayout()
+        self.client_count_combo = QComboBox()
+        self.client_count_combo.addItem("1 cliente", 1)
+        self.client_count_combo.addItem("2 clientes", 2)
+        self.client_start_button = QPushButton("Iniciar clientes seleccionados")
+        self.client_stop_button = QPushButton("Detener clientes")
+        launch_row.addWidget(self.client_count_combo)
+        launch_row.addWidget(self.client_start_button)
+        launch_row.addWidget(self.client_stop_button)
+        clients_layout.addLayout(launch_row)
+
+        client_cards = QGridLayout()
+        self.client_status_labels = {}
+        self.client_buttons = {}
+        for index, column in ((1, 0), (2, 1)):
+            card = QWidget()
+            card_layout = QVBoxLayout(card)
+            title = QLabel(f"DesktopKiosk Cliente {index} · 127.0.0.{11 + index}")
+            title.setStyleSheet("font-weight: 600;")
+            detail = QLabel("Sin iniciar")
+            detail.setWordWrap(True)
+            controls_row = QHBoxLayout()
+            stop_client_button = QPushButton("Detener")
+            restart_client_button = QPushButton("Reiniciar")
+            stop_client_button.setEnabled(False)
+            restart_client_button.setEnabled(False)
+            controls_row.addWidget(stop_client_button)
+            controls_row.addWidget(restart_client_button)
+            card_layout.addWidget(title)
+            card_layout.addWidget(detail)
+            card_layout.addLayout(controls_row)
+            stop_client_button.clicked.connect(
+                lambda _checked=False, client=index: self._run_worker(
+                    lambda: self.manager.stop_client(client),
+                    f"DesktopKiosk Cliente {client} detenido",
+                )
+            )
+            restart_client_button.clicked.connect(
+                lambda _checked=False, client=index: self._run_worker(
+                    lambda: self.manager.restart_client(client),
+                    f"DesktopKiosk Cliente {client} reiniciado y WebView2 listo",
+                )
+            )
+            client_cards.addWidget(card, 0, column)
+            self.client_status_labels[index] = detail
+            self.client_buttons[index] = (stop_client_button, restart_client_button)
+        clients_layout.addLayout(client_cards)
+        self.client_help_label = QLabel(
+            "IP loopback reservadas: Cliente 1 = 127.0.0.12 · Cliente 2 = 127.0.0.13. "
+            "Los perfiles de Windows y WebView2 se guardan dentro de la sesión aislada."
+        )
+        self.client_help_label.setWordWrap(True)
+        self.client_help_label.setStyleSheet("color: #777;")
+        clients_layout.addWidget(self.client_help_label)
+        layout.addWidget(clients_group)
 
         self.overall_label = QLabel("Estado: sin escenario")
         self.overall_label.setWordWrap(True)
@@ -205,11 +276,38 @@ class LabWindow(QMainWindow):
             )
         )
 
+        self.client_browse_button.clicked.connect(self._browse_client_executable)
+        self.client_start_button.clicked.connect(
+            lambda: self._run_worker(
+                lambda: self.manager.start_clients(
+                    self.client_executable_input.text(),
+                    int(self.client_count_combo.currentData()),
+                ),
+                "Cliente(s) DesktopKiosk iniciado(s); WebView2 terminó de cargar",
+            )
+        )
+        self.client_stop_button.clicked.connect(
+            lambda: self._run_worker(
+                self.manager.stop_clients,
+                "Todos los clientes simulados quedaron detenidos",
+            )
+        )
+
         self.setCentralWidget(central)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_view)
         self.refresh_timer.start(1500)
         self.refresh_view()
+
+    def _browse_client_executable(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self,
+            "Seleccionar DesktopKiosk.exe",
+            self.client_executable_input.text().strip(),
+            "Aplicación Windows (*.exe)",
+        )
+        if path:
+            self.client_executable_input.setText(path)
 
     def _set_busy(self, busy: bool):
         self._busy = bool(busy)
@@ -224,12 +322,18 @@ class LabWindow(QMainWindow):
             self.check_ips_button,
             self.pair_button,
             self.forget_pairing_button,
+            self.client_browse_button,
+            self.client_start_button,
+            self.client_stop_button,
+            *(button for controls in self.client_buttons.values() for button in controls),
             *(button for controls in self.node_buttons.values() for button in controls),
         ):
             button.setEnabled(not busy)
         self.pc1_ip_input.setEnabled(not busy and self.manager.proxy is None)
         self.pc2_ip_input.setEnabled(not busy and self.manager.proxy is None)
         self.pairing_pin_input.setEnabled(not busy)
+        self.client_executable_input.setEnabled(not busy)
+        self.client_count_combo.setEnabled(not busy)
 
     def _run_worker(self, callback, success_message):
         if self.worker is not None and self.worker.isRunning():
@@ -256,6 +360,15 @@ class LabWindow(QMainWindow):
                     f"PIN para emparejar PC2: {self.manager.pairing_code[:3]} "
                     f"{self.manager.pairing_code[3:]} · vence en cinco minutos"
                 )
+            elif isinstance(result, dict) and result.get("started"):
+                started = result["started"]
+                ips = ", ".join(result.get("client_ips", {}).values())
+                success_message += (
+                    f".\nClientes activos: {len(started)} · {ips} · "
+                    f"perfiles: {result.get('profile_root', '')}"
+                )
+            elif isinstance(result, dict) and "client" in result and "ready" in result:
+                success_message += f".\nIP: {result.get('ip', '')} · WebView2 listo"
             elif isinstance(result, dict) and "generated" in result:
                 success_message += (
                     f".\nRegistros nuevos: {result['generated']} · "
@@ -357,6 +470,42 @@ class LabWindow(QMainWindow):
             except Exception as exc:
                 self.node_labels[index].setText(f"Estado no disponible: {exc}")
 
+        for index in (1, 2):
+            try:
+                state = self.manager.client_status(index)
+                centers = state.get("centers", {})
+                center_text = []
+                for center_name in ("PC1", "PC2"):
+                    heartbeat = centers.get(center_name)
+                    center_text.append(
+                        f"{center_name}: "
+                        + (
+                            f"{heartbeat.get('status_label') or heartbeat.get('status_code')} "
+                            f"({heartbeat.get('time_string')})"
+                            if heartbeat else "sin heartbeat"
+                        )
+                    )
+                details = [
+                    f"Proceso: {'Activo' if state.get('running') else 'Detenido'}",
+                    f"WebView2: {'Listo' if state.get('webview_ready') else 'No disponible'}",
+                    f"IP simulada: {state.get('ip')}",
+                    *center_text,
+                ]
+                if state.get("error"):
+                    details.append(f"Incidencia: {state['error']}")
+                self.client_status_labels[index].setText("\n".join(details))
+                stop_button, restart_button = self.client_buttons[index]
+                running = bool(state.get("running"))
+                if not self._busy:
+                    stop_button.setEnabled(running)
+                    restart_button.setEnabled(
+                        index <= self.manager.client_count
+                        and self.manager.client_executable is not None
+                        and self.manager.proxy is not None
+                    )
+            except Exception as exc:
+                self.client_status_labels[index].setText(f"Estado no disponible: {exc}")
+
         comparison = self.manager.table_comparison()
         self.table.setRowCount(len(comparison))
         equal_tables = 0
@@ -438,6 +587,7 @@ class LabWindow(QMainWindow):
             return
 
         scenario_started = self.manager.proxy is not None
+        clients_running = any(self.manager.is_client_running(index) for index in (1, 2))
         both_running = self.manager.is_running(1) and self.manager.is_running(2)
         self.check_ips_button.setEnabled(scenario_started)
         self.pair_button.setEnabled(scenario_started and both_running and not paired)
@@ -454,6 +604,14 @@ class LabWindow(QMainWindow):
         )
         self.cut_button.setEnabled(scenario_started and self.manager.network_enabled)
         self.restore_button.setEnabled(scenario_started and not self.manager.network_enabled)
+        self.client_start_button.setEnabled(
+            scenario_started and paired and both_running and not clients_running
+            and bool(self.client_executable_input.text().strip())
+        )
+        self.client_stop_button.setEnabled(clients_running)
+        self.client_browse_button.setEnabled(not self._busy)
+        self.client_executable_input.setEnabled(not self._busy)
+        self.client_count_combo.setEnabled(not self._busy)
 
     def closeEvent(self, event):
         self.refresh_timer.stop()
