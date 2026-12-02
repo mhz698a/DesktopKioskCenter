@@ -128,7 +128,7 @@ class InternalStaffBackend(QObject):
             self.view,
             faculties=self.database.list_faculties(),
             user_type_options=list(INTERNAL_STAFF_TYPES),
-            optional_fields={"email"},
+            optional_fields={},
             on_submit=persist,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:

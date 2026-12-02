@@ -111,7 +111,7 @@ class InternalStudentsBackend(QObject):
             FIELDS,
             self.view,
             faculties=self.database.list_faculties(),
-            optional_fields={"email"},
+            optional_fields={},
             on_submit=persist,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
