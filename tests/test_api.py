@@ -280,24 +280,80 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(self.db.list_internal_students(), [])
 
-    def test_student_registration_requires_valid_email(self):
-        missing = self.client.post("/api/v1/users/register/alumno", json={
+    def test_student_registration_allows_blank_but_rejects_invalid_institutional_email(self):
+        optional = self.client.post("/api/v1/users/register/alumno", json={
             "action": "registro_alumno",
             "data": {
                 "nombres": "Alumno", "apellidos": "Nuevo",
                 "facultad": "Facultad de Informática", "expediente": "303030",
             },
         })
-        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(optional.status_code, 201)
+        self.assertEqual(self.db.list_internal_students()[0]["email"], "")
+
         invalid = self.client.post("/api/v1/users/register/alumno", json={
             "action": "registro_alumno",
             "data": {
-                "nombres": "Alumno", "apellidos": "Nuevo",
+                "nombres": "Otro", "apellidos": "Alumno",
                 "email": "no-es-email",
-                "facultad": "Facultad de Informática", "expediente": "303030",
+                "facultad": "Facultad de Informática", "expediente": "303031",
             },
         })
         self.assertEqual(invalid.status_code, 400)
+
+    def test_staff_registration_accepts_blank_institutional_email(self):
+        result = self.client.post("/api/v1/users/register/personal", json={
+            "action": "registro_personal",
+            "data": {
+                "nombres": "Laura", "apellidos": "Docente",
+                "tipo-personal": "Docente", "facultad-personal": "Facultad de Ingeniería",
+                "numero-empleado": "303032",
+            },
+        })
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(self.db.list_internal_staff()[0]["email"], "")
+
+    def test_kiosk_settings_default_to_hidden_and_can_be_enabled(self):
+        default = self.client.get("/api/v1/kiosk-settings")
+        self.assertEqual(default.status_code, 200)
+        self.assertFalse(default.get_json()["show_institutional_email"])
+        self.db.set_show_institutional_email(True)
+        enabled = self.client.get("/api/v1/kiosk-settings")
+        self.assertTrue(enabled.get_json()["show_institutional_email"])
+
+    def test_passwordless_login_uses_each_selected_user_category(self):
+        self.db.add_internal_student({
+            "nombres": "Ana", "apellidos": "Ejemplo", "email": "",
+            "facultad": "Facultad de Informática", "expediente": "100100",
+        })
+        self.db.add_internal_staff({
+            "nombres": "Luis", "apellidos": "Ejemplo", "email": "",
+            "tipo_usuario": "Docente", "facultad": "Facultad de Ingeniería",
+            "numero_empleado": "200200",
+        })
+        self.db.add_external_user({
+            "nombres": "Público", "apellidos": "General",
+            "email": "publico.login@example.com",
+            "tipo_usuario": "Público en general", "universidad": "",
+        })
+        student = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {"categoria": "alumnos_uaq", "identificador": "100100"},
+        })
+        staff = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {"categoria": "personal_uaq", "identificador": "200200"},
+        })
+        public = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "categoria": "publico_general", "nombres": "Público",
+                "apellidos": "General", "email": "publico.login@example.com",
+            },
+        })
+        self.assertEqual(student.status_code, 200)
+        self.assertEqual(staff.status_code, 200)
+        self.assertEqual(public.status_code, 200)
 
     def test_login_unknown_returns_401_and_registered_returns_200(self):
         payload = {"action": "unlock_login", "data": {"usuario": "123456", "contrasena": ".123456"}}

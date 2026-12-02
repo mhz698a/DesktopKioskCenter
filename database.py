@@ -1634,7 +1634,7 @@ class Database:
                     return None
                 row = connection.execute(
                     """SELECT id, nombres, apellidos, facultad, expediente, email,
-                              '' AS universidad, 'Alumno UAQ' AS tipo_usuario
+                              '' AS universidad, 'Alumno interno' AS tipo_usuario
                        FROM internal_students WHERE expediente = ?""",
                     (identifier,),
                 ).fetchone()

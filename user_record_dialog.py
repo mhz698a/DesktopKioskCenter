@@ -98,7 +98,7 @@ class UserRecordDialog(cQDlg):
             if not value:
                 self.accept_button.setEnabled(False)
                 return
-            if key == "email" and not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", value):
+            if key == "email" and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
                 self.accept_button.setEnabled(False)
                 return
         self.accept_button.setEnabled(True)
@@ -175,6 +175,7 @@ class UserRecordDialog(cQDlg):
         university.setEnabled(requires_university)
         if not requires_university:
             university.setCurrentIndex(-1)
+        self._update_accept_state()
 
     def _value(self, widget):
         if isinstance(widget, QComboBox):
@@ -205,7 +206,7 @@ class UserRecordDialog(cQDlg):
                     )
                     self.inputs[key].setFocus()
                     return
-                if not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", value):
+                if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
                     cQMsgBox.warning(
                         self, "Validación", "Ingresa una dirección de correo válida."
                     )
