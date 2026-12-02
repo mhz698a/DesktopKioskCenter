@@ -75,14 +75,13 @@ def build_client_settings_ini(primary_ip: str, secondary_ip: str) -> str:
     if primary == secondary:
         raise ValueError("Las direcciones preferida y alternativa deben ser distintas.")
     return (
-        "[network]\\n"
-        f"primary_center_ip={primary}\\n"
-        f"secondary_center_ip={secondary}\\n"
-        f"server_control_ip={primary}\\n"
-        "[security]\\n"
-        f"api_token={CLIENT_API_TOKEN}\\n"
+        "[network]\n"
+        f"primary_center_ip={primary}\n"
+        f"secondary_center_ip={secondary}\n"
+        f"server_control_ip={primary}\n"
+        "[security]\n"
+        f"api_token={CLIENT_API_TOKEN}\n"
     )
-
 
 def validate_lab_ip(value: str) -> str:
     """Accepts only distinct loopback addresses reserved for the isolated lab."""
