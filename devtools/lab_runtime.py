@@ -1093,7 +1093,7 @@ class LabManager:
 
         return {"offline_bidirectional": True, "checks": verified}
     
-    def _remove_dir_with_retry(self, path: Path, retries: int = 10, delay: float = 0.2) -> None:
+    def _remove_dir_with_retry(self, path: Path, retries: int = 20, delay: float = 0.5) -> None:
         gc.collect()  # Fuerza el cierre de conexiones SQLite huérfanas en Python
         for attempt in range(retries):
             try:
