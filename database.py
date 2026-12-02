@@ -103,6 +103,11 @@ class Database:
                     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
                 );
 
+                CREATE TABLE IF NOT EXISTS kiosk_settings (
+                    setting_key TEXT PRIMARY KEY,
+                    setting_value TEXT NOT NULL DEFAULT ''
+                );
+
                 CREATE TABLE IF NOT EXISTS faculties (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL UNIQUE COLLATE NOCASE
@@ -183,6 +188,11 @@ class Database:
                     applied_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
                 );
                 """
+            )
+
+            connection.execute(
+                """INSERT OR IGNORE INTO kiosk_settings (setting_key, setting_value)
+                   VALUES ('show_institutional_email', '0')"""
             )
 
             # Catálogo mantenible: los nombres pueden actualizarse en SQLite sin cambiar la UI.
@@ -1362,13 +1372,32 @@ class Database:
 
     @staticmethod
     def _validate_email(email) -> str:
-        """Valida el correo electrónico común a todos los usuarios registrados."""
+        """Valida el correo institucional opcional de usuarios UAQ."""
         email = str(email or "").strip()
-        if not email:
-            raise ValueError("El correo electrónico es obligatorio.")
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             raise ValueError("La dirección de correo electrónico no es válida.")
         return email
+
+    def get_show_institutional_email(self) -> bool:
+        """Indica si los kioscos deben mostrar el correo institucional."""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT setting_value FROM kiosk_settings WHERE setting_key = ?",
+                ("show_institutional_email",),
+            ).fetchone()
+        return bool(row and str(row["setting_value"]).strip().casefold() in {"1", "true", "yes"})
+
+    def set_show_institutional_email(self, enabled: bool) -> bool:
+        """Guarda la opción para que el diario de sincronización la replique."""
+        value = "1" if bool(enabled) else "0"
+        with self.connection() as connection:
+            connection.execute(
+                """INSERT INTO kiosk_settings (setting_key, setting_value)
+                   VALUES ('show_institutional_email', ?)
+                   ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value""",
+                (value,),
+            )
+        return bool(enabled)
 
     @staticmethod
     def _validate_external_email(email) -> str:
@@ -1583,6 +1612,65 @@ class Database:
                 (identifier,),
             ).fetchone()
             return dict(student_by_expediente) if student_by_expediente else None
+
+    def find_registered_user_for_kiosk(
+        self,
+        category: str,
+        *,
+        identifier: str = "",
+        institutional_email: str = "",
+        nombres: str = "",
+        apellidos: str = "",
+    ) -> dict | None:
+        """Resuelve una identidad según la categoría elegida en el kiosco."""
+        category = str(category or "").strip()
+        identifier = str(identifier or "").strip()
+        email = str(institutional_email or "").strip()
+        names = str(nombres or "").strip()
+        surnames = str(apellidos or "").strip()
+        with self.connection() as connection:
+            if category == "alumnos_uaq":
+                if not identifier:
+                    return None
+                row = connection.execute(
+                    """SELECT id, nombres, apellidos, facultad, expediente, email,
+                              '' AS universidad, 'Alumno UAQ' AS tipo_usuario
+                       FROM internal_students WHERE expediente = ?""",
+                    (identifier,),
+                ).fetchone()
+            elif category == "personal_uaq":
+                if not identifier:
+                    return None
+                row = connection.execute(
+                    """SELECT id, nombres, apellidos, facultad,
+                              numero_empleado AS expediente, numero_empleado,
+                              email, '' AS universidad, tipo_usuario
+                       FROM internal_staff WHERE numero_empleado = ?""",
+                    (identifier,),
+                ).fetchone()
+            elif category == "publico_general":
+                if not email or not names or not surnames:
+                    return None
+                row = connection.execute(
+                    """SELECT id, nombres, apellidos, '' AS facultad, '' AS expediente,
+                              email, universidad, tipo_usuario
+                       FROM external_users
+                       WHERE email = ? COLLATE NOCASE
+                         AND nombres = ? COLLATE NOCASE
+                         AND apellidos = ? COLLATE NOCASE
+                         AND tipo_usuario = 'Público en general' COLLATE NOCASE""",
+                    (email, names, surnames),
+                ).fetchone()
+            else:
+                return None
+            if not row:
+                return None
+            record = dict(row)
+            if category in {"alumnos_uaq", "personal_uaq"}:
+                stored_email = str(record.get("email") or "").strip()
+                if email and stored_email and email.casefold() != stored_email.casefold():
+                    return None
+            return record
 
     def external_user_exists(self, record: dict) -> bool:
         """Comprueba si el correo ya existe en cualquier categoría de usuario."""
