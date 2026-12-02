@@ -8,8 +8,9 @@ En Windows, los datos persistentes se guardan en:
 
 En esa carpeta se encuentran:
 
-- `kiosks.json`: configuración de los equipos administrados.
-- `desktopkioskcenter.sqlite3`: base de datos SQLite de alumnos, usuarios, logs de peticiones y logs de accesos.
+- `desktopkioskcenter.sqlite3`: base de datos SQLite de usuarios, catálogos, equipos administrados, heartbeats y registros.
+- `sync_config.json`: identidad del nodo, rol, grupo y parámetros de emparejamiento. El secreto de sincronización se conserva en el perfil de Windows de la instalación.
+- `kiosks.json`: archivo heredado; se conserva como respaldo después de importarlo a SQLite y ya no es la fuente activa de la lista de equipos.
 
 El código de la aplicación y sus estilos siguen en el directorio de instalación. En otros sistemas, la aplicación respeta `XDG_DATA_HOME` o utiliza `~/.local/share/DesktopKioskCenter`.
 
@@ -17,11 +18,11 @@ El código de la aplicación y sus estilos siguen en el directorio de instalaci�
 
 En el primer inicio de la nueva versión:
 
-1. Si el archivo de AppData `kiosks.json` no existe, se intenta copiar el que estaba junto al programa.
-2. SQLite busca `internal_students.json` y `external_users.json` en el directorio de la versión anterior.
-3. Si los encuentra, importa sus filas a las tablas correspondientes.
-4. La tabla `schema_migrations` guarda el marcador `legacy_user_json_to_sqlite_v1`, para que la importación no se repita en cada arranque.
-5. Los archivos JSON antiguos no se eliminan: quedan como respaldo. Las nuevas altas ya se escriben en SQLite.
+1. Si el archivo AppData `kiosks.json` no existe, se intenta copiar el que estaba junto al programa o dentro del paquete.
+2. SQLite importa los equipos a `managed_kiosks`, asignando un identificador estable a cada entrada.
+3. SQLite busca `internal_students.json` y `external_users.json` en el directorio de la versión anterior e importa sus filas.
+4. `schema_migrations` guarda los marcadores `legacy_kiosks_json_to_sqlite_v1` y `legacy_user_json_to_sqlite_v1`, para impedir importaciones repetidas.
+5. Los archivos JSON originales se conservan; la lista activa de equipos se consulta y modifica desde SQLite.
 
 Si una fila de alumno tiene un expediente que ya existe, la restricción UNIQUE impide duplicarla. Las filas no válidas se omiten y se registran en el log de Python.
 
@@ -55,15 +56,61 @@ Desde **Usuarios Externos Registrados > Administrar tipos y universidades** se p
 
 ### `received_logins` — Logs de peticiones
 
-Almacena un evento por solicitud que procese el futuro backend central. Incluye fecha y hora, equipo, IP cliente, identificador, tipo de usuario, acción, resultado y mensaje. La pestaña **Logs de peticiones** lee esta tabla y **Contar Totales** hace conteos SQL por total, tipo de usuario y resultado.
-
-La tabla puede estar vacía hasta que un backend de autenticación invoque `Database.record_received_login(...)`. La interfaz no inventa eventos de prueba.
+Almacena eventos de las solicitudes funcionales procesadas por la API actual del Centro: login, registro de alumno, registro de personal y registro externo. Incluye fecha y hora, equipo, IP cliente, identificador, tipo de usuario, acción, resultado, mensaje e identificador de petición cuando está disponible. La pestaña **Logs de peticiones** lee esta tabla y **Contar Totales** hace conteos SQL por total, tipo de usuario y resultado. No se guarda la contraseña ni el cuerpo completo de la solicitud.
 
 ### `access_logs` — Logs de accesos
 
-Guarda un evento de acceso con fecha y hora, equipo, nombres, apellidos, expediente, facultad, universidad externa y tipo de usuario. La pestaña **Logs de accesos** muestra esas nueve columnas y su opción **Contar totales** consulta el total, los subtotales por tipo de usuario y los subtotales por equipo. El método `Database.record_access_log(...)` permite que el servicio de autenticación inserte un acceso procesado. La tabla permanece vacía hasta que esa integración invoque el método.
+Guarda los accesos y registros aceptados por las rutas funcionales de la API, con fecha y hora, equipo, nombres, apellidos, expediente o número de empleado, facultad, universidad externa y tipo de usuario. La pestaña **Logs de accesos** muestra los datos disponibles y **Contar totales** consulta el total, los subtotales por tipo de usuario y los subtotales por equipo. El backend llama a `Database.record_access_log(...)` después de que la operación se guardó correctamente; los rechazos y duplicados no se contabilizan como accesos aceptados.
 
 Las pestañas **Alumnos Internos Registrados** y **Usuarios Externos Registrados** disponen de un panel lateral para editar el registro seleccionado. Los cambios se guardan mediante los métodos `update_...`; las acciones de eliminación usan `delete_...` y solicitan confirmación. **Revertir Cambios** restaura los valores de la selección actual.
+
+### `managed_kiosks` — Configuración replicable de equipos
+
+Almacena la identidad estable, nombre, hostname/IP, puerto, token y orden de presentación de cada DesktopKiosk. La interfaz ya no utiliza `kiosks.json` como fuente activa. Las altas, modificaciones y eliminaciones se escriben en SQLite y quedan dentro del diario de sincronización; el otro centro recibe los mismos equipos.
+
+La tabla conserva los datos de configuración y es la fuente activa de la lista de kioscos. El archivo `kiosks.json` se conserva solo como archivo heredado para importación/compatibilidad; no es la fuente de escritura de la interfaz. Los estados de ejecución y heartbeats son temporales y permanecen en `kiosk_heartbeats`.
+
+### Sincronización bidireccional entre dos centros
+
+Cada instalación mantiene su propia base de datos SQLite y su propio archivo `sync_config.json`. La configuración contiene la identidad local (`node_id`), el grupo (`cluster_id`), el rol con el que se inició el emparejamiento, la identidad y URL del centro par y el secreto HMAC. Los valores internos `primary` y `replica` distinguen al centro que inició el emparejamiento del que se vinculó después; **ambos roles pueden escribir en su SQLite local**.
+
+No existe una SQLite compartida ni una autoridad exclusiva de escritura. Una operación local se confirma en la transacción del centro que la recibió. Los triggers insertan el evento en `sync_outbox`; el replicador de ese centro entrega el evento al par mediante el endpoint autenticado `/api/v1/sync/pull`. En paralelo, el otro centro hace lo mismo en dirección inversa.
+
+El motor utiliza estas tablas:
+
+- `sync_outbox`: diario local de inserciones, actualizaciones y eliminaciones pendientes de confirmación.
+- `sync_inbox`: identificadores de eventos remotos ya procesados; evita aplicar dos veces el mismo `event_id`.
+- `sync_peer_state`: cursor confirmado por el centro par y hora del último contacto.
+- `sync_nonces`: nonces de peticiones HMAC recientes para rechazar repeticiones.
+- `sync_conflicts`: payload completo y metadatos de cambios que no pudieron aplicarse por una restricción de identidad o unicidad.
+- `sync_record_versions`: versión lógica de cada registro, nodo de origen, evento y marca de eliminación.
+- `sync_meta`: cursor recibido, estado de bootstrap, último error y reloj lógico local.
+
+Las tablas de usuarios y catálogos sincronizables disponen de `sync_uid`, un identificador lógico estable que permite reconocer el mismo registro aunque sus identificadores SQLite locales sean distintos. El reloj lógico y el nodo de origen permiten que los dos centros resuelvan de forma determinista las actualizaciones concurrentes. Los eventos repetidos se descartan por `event_id`.
+
+#### Bootstrap y conservación de datos
+
+En el emparejamiento inicial, la PC que se vincula solicita un snapshot. La aplicación combina los registros recibidos con sus datos locales; no reemplaza toda la base ni borra los registros ya existentes. Las colisiones con restricciones de unicidad se conservan en `sync_conflicts` con su payload y motivo para revisión. El bootstrap se marca completo cuando el snapshot se ha aplicado correctamente.
+
+Los datos locales y la outbox del centro inicial permanecen intactos. La PC nueva recibe el snapshot del centro al que se conecta y después continúa con el diario incremental. No se copia ni se comparte el archivo SQLite por red.
+
+#### Sustitución de un centro no disponible
+
+Al olvidar un centro emparejado, el centro que permanece invalida la identidad y el secreto HMAC del equipo anterior y emite un PIN nuevo. Conserva su base SQLite, sus eventos pendientes, versiones y conflictos. El estado de cursor del antiguo par se reinicia porque la PC sustituta tendrá una identidad nueva; no se eliminan los eventos locales de la outbox.
+
+El nuevo equipo se vincula como par y realiza su propio bootstrap. El centro anterior deja de estar autenticado y ya no puede entregar eventos. Cualquier cambio que solo estuviera en la SQLite del equipo perdido permanece inaccesible hasta recuperar físicamente esa PC y consolidar sus datos por un procedimiento separado.
+
+#### Disponibilidad y límites
+
+Los dos centros aceptan escrituras durante una desconexión y sincronizan cuando se recupera la comunicación. El estado en línea representa contacto reciente; no confirma que ambas colas estén vacías. Para considerar que están al día deben coincidir las tablas replicadas, no debe haber outbox pendiente ni conflictos sin resolver y ambos cursores deben confirmar el intercambio.
+
+No se utiliza promoción de roles ni transferencia de autoridad para permitir que un centro escriba: ambos son escritores activos. Los roles almacenados identifican la dirección inicial del emparejamiento, no un permiso de escritura. DesktopKiosk puede recurrir a la IP alternativa para reconectarse, pero esa selección de dirección no cambia el rol ni la autoridad de ningún centro. Con solo dos nodos tampoco es posible garantizar consenso durante una partición; cada centro conserva sus escrituras locales y la convergencia se realiza al reconectar.
+
+El estado de kioscos se intercambia como información temporal en los mensajes de sincronización. `kiosk_status_codes` es el catálogo compartido de códigos; `kiosk_heartbeats` conserva en cada instalación el último heartbeat observado por equipo.
+
+#### Integración de direcciones de los kioscos
+
+La acción **Enviar direcciones de los centros a todas las PCs** distribuye, desde cada instalación, su propia IP como preferida y la IP del centro emparejado como alternativa. Este orden es una preferencia de conexión del cliente; no modifica la autoridad de escritura de los centros ni los roles internos de emparejamiento. El payload incluye `primary_center_ip`, `secondary_center_ip` y el alias heredado `server_control_ip`. La lista de equipos a los que se envía se obtiene de `managed_kiosks`; sus altas, modificaciones y eliminaciones se registran en el diario de sincronización.
 
 ### `kiosk_status_codes` — Catálogo de estados
 
@@ -101,7 +148,7 @@ La generación de PDF utiliza `QPdfWriter` y `QPainter` de Qt; no agrega depende
 
 Desde el panel de edición de **Alumnos Internos Registrados** y de **Usuarios Externos Registrados** de tipo **Público en general**, el administrador puede seleccionar un equipo configurado y asignarlo a la persona seleccionada. La petición inicia una sesión real en DesktopKiosk y muestra el nombre de esa persona en el panel flotante de sesión. Solo después de que el kiosco acepte la petición se guarda un acceso en `access_logs` y dos eventos de auditoría en `received_logins`: registro atribuido e inicio de sesión atribuido. Los eventos identifican la asignación como simulación administrativa para distinguirla de un registro/autenticación ejecutado directamente por la persona. El registro original no se vuelve a insertar.
 
-Al borrar todas las PCs configuradas, se vacía `kiosks.json` y se eliminan de `kiosk_heartbeats` únicamente las IP asociadas a esos equipos.
+Al borrar todas las PCs configuradas, se vacía `managed_kiosks` mediante SQLite y se eliminan de `kiosk_heartbeats` únicamente las IP asociadas a esos equipos. No se utiliza `kiosks.json` como lista activa.
 
 ### Datos de demostración de estadísticas
 
@@ -120,8 +167,8 @@ Todo el acceso SQL está centralizado en el archivo raíz `database.py`:
 - `list_...`: lee filas y las convierte en diccionarios para la interfaz.
 - `add_...`: inserta datos mediante parámetros SQL (`?`), no concatenando texto de los formularios.
 - `update_...` y `delete_...`: guardan o eliminan los registros seleccionados en las tablas de alumnos y usuarios.
-- `record_access_log(...)`: añade un evento de acceso; `count_access_logs()` calcula los totales directamente en SQLite.
-- `record_received_login(...)`: permite que la futura API central registre una solicitud recibida.
+- `record_access_log(...)`: añade un evento de acceso aceptado desde la API; `count_access_logs()` calcula los totales directamente en SQLite.
+- `record_received_login(...)`: registra la auditoría de una solicitud de login o registro procesada por la API actual.
 - `record_kiosk_heartbeat(...)` y `mark_stale_kiosks_offline(...)`: actualizan el estado de la PC y aplican el timeout de cuatro segundos.
 - `update_kiosk_status_label(status_code, label)`: cambia la etiqueta visible de un estado existente sin cambiar su código.
 - `find_registered_user(identifier)`: busca primero por email en ambas tablas de usuarios y después por expediente para alumnos internos; no busca por nombres.

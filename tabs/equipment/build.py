@@ -22,6 +22,7 @@ class EquipmentTab(QWidget):
     shutdown_all_requested = pyqtSignal()
     restart_all_requested = pyqtSignal()
     send_ip_all_requested = pyqtSignal()
+    sync_settings_requested = pyqtSignal()
     delete_all_requested = pyqtSignal()
     admin_credentials_requested = pyqtSignal()
     selection_changed = pyqtSignal(int)
@@ -50,13 +51,21 @@ class EquipmentTab(QWidget):
         add_multiple_action.triggered.connect(lambda _checked=False: self.add_multiple_requested.emit())
 
         toolbar.addSeparator()
-        send_ip_all_action = toolbar.addAction("Enviar IP del servidor central a todas las PCs")
+        send_ip_all_action = toolbar.addAction("Enviar direcciones de los centros a todas las PCs")
         send_ip_all_action.setToolTip(
-            "Envía la IP de este servidor central a todos los kioscos registrados para que puedan conectarse con DesktopKioskCenter y reportar su estado y accesos. No cambia la IP de red de las PCs."
+            "Envía la IP de este centro como preferida y la del centro vinculado como alternativa. No cambia la IP de red de las PCs."
         )
         send_ip_all_action.setStatusTip(send_ip_all_action.toolTip())
         send_ip_all_action.triggered.connect(
             lambda _checked=False: self.send_ip_all_requested.emit()
+        )
+        self.sync_settings_action = toolbar.addAction("Sincronización")
+        self.sync_settings_action.setToolTip(
+            "Configura el vínculo entre ambos centros. Los dos pueden guardar información localmente."
+        )
+        self.sync_settings_action.setStatusTip(self.sync_settings_action.toolTip())
+        self.sync_settings_action.triggered.connect(
+            lambda _checked=False: self.sync_settings_requested.emit()
         )
         delete_all_action = toolbar.addAction("Borrar todas las PCs")
         delete_all_action.triggered.connect(
@@ -132,9 +141,9 @@ class EquipmentTab(QWidget):
         editor_layout.addLayout(power_row)
 
         send_ip_row = QHBoxLayout()
-        self.send_ip_button = QPushButton("Enviar IP del servidor central a esta PC", self.editor_panel)
+        self.send_ip_button = QPushButton("Enviar direcciones de los centros a esta PC", self.editor_panel)
         self.send_ip_button.setToolTip(
-            "Envía la IP de este servidor central al kiosco seleccionado para que se conecte con DesktopKioskCenter y reporte su estado y accesos. No cambia la IP de red de la PC."
+            "Envía la IP de este centro como preferida y la del centro vinculado como alternativa. No cambia la IP de red del kiosco."
         )
         send_ip_row.addWidget(self.send_ip_button)
         send_ip_row.addStretch(1)

@@ -35,6 +35,11 @@ QToolButton:checked {
     color: #0078D4; /* Texto o ícono en el color de acento */
 }
 
+QToolButton:disabled {
+    background-color: #454545;
+    color: #757575; /* Texto o ícono en el color de acento */
+}
+
 /* Estilo para los menús desplegables integrados en los botones (si los usas) */
 QToolButton::menu-indicator {
     image: none; /* Elimina la flecha clásica si prefieres un look más limpio */

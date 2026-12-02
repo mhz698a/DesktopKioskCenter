@@ -1,4 +1,5 @@
 import ipaddress
+from dataclasses import asdict
 
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import (
@@ -13,8 +14,9 @@ from tabs.equipment.bulk_dlg_add import KioskDialog
 from const import DEFAULT_TOKEN, Kiosk
 from database import Database
 from tabs.equipment.bulk_dialog import BulkEquipmentDialog
-from utils import load_kiosks, save_kiosks
 from css.cQDialogs import cQDlg, cQMsgBox
+from urllib.parse import urlparse
+from sync_engine import load_sync_config
 
 class EquipmentBackend(QObject):
     def __init__(self, view, threadpool, parent=None, database=None):
@@ -23,7 +25,7 @@ class EquipmentBackend(QObject):
         self.threadpool = threadpool
         self.database = database or Database()
         self.database.initialize()
-        self.kiosks = load_kiosks()
+        self.kiosks = [Kiosk(**item) for item in self.database.list_managed_kiosks()]
         self.selected_index = None
         self._closing = False
         self._workers = set()
@@ -35,8 +37,8 @@ class EquipmentBackend(QObject):
                 token_changed = True
         if token_changed:
             try:
-                save_kiosks(self.kiosks)
-            except OSError:
+                self._save_kiosks()
+            except Exception:
                 pass
 
         self.view.add_single_requested.connect(self.add_single)
@@ -71,6 +73,12 @@ class EquipmentBackend(QObject):
 
         self.refresh_table()
         self.poll_status()
+
+    def _save_kiosks(self):
+        """Persists and replicates the complete managed-kiosk configuration."""
+        return self.database.replace_managed_kiosks(
+            [asdict(kiosk) for kiosk in self.kiosks]
+        )
 
     @staticmethod
     def _state_label(state):
@@ -129,8 +137,8 @@ class EquipmentBackend(QObject):
 
         self.kiosks.append(dialog.get_kiosk())
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks.pop()
             cQMsgBox.critical(
                 self.view, "Error al guardar", f"No se pudo guardar el equipo.\n\n{exc}"
@@ -217,8 +225,8 @@ class EquipmentBackend(QObject):
         old_length = len(self.kiosks)
         self.kiosks.extend(new_kiosks)
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             del self.kiosks[old_length:]
             cQMsgBox.critical(
                 self.view,
@@ -252,10 +260,11 @@ class EquipmentBackend(QObject):
             state=original.state,
             locked_seconds=original.locked_seconds,
         )
+        updated.id = original.id
         self.kiosks[index] = updated
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks[index] = original
             cQMsgBox.critical(
                 self.view,
@@ -282,8 +291,8 @@ class EquipmentBackend(QObject):
 
         removed = self.kiosks.pop(index)
         try:
-            save_kiosks(self.kiosks)
-        except OSError as exc:
+            self._save_kiosks()
+        except Exception as exc:
             self.kiosks.insert(index, removed)
             cQMsgBox.critical(
                 self.view,
@@ -318,15 +327,15 @@ class EquipmentBackend(QObject):
 
         self.kiosks = []
         try:
-            save_kiosks(self.kiosks)
+            self._save_kiosks()
             self.database.delete_kiosk_heartbeats(
                 [kiosk.host for kiosk in previous_kiosks]
             )
         except Exception as exc:
             self.kiosks = previous_kiosks
             try:
-                save_kiosks(self.kiosks)
-            except OSError:
+                self._save_kiosks()
+            except Exception:
                 pass
             cQMsgBox.critical(
                 self.view,
@@ -342,38 +351,58 @@ class EquipmentBackend(QObject):
             f"Se eliminaron {len(previous_kiosks)} PCs y sus estados de heartbeat.",
         )
 
+    def _get_center_addresses(self):
+        """Devuelve la IP local como preferida y la del centro vinculado como alternativa."""
+        main_window = self.parent()
+        detect_server_ip = getattr(main_window, "detect_server_ip", None)
+        if not callable(detect_server_ip):
+            raise ValueError("No se pudo determinar la IP de esta computadora.")
+
+        local_ip = detect_server_ip()
+        if not local_ip or local_ip == "No disponible":
+            raise ValueError("No se pudo determinar la IP de esta computadora.")
+
+        config = load_sync_config()
+        role = config.get("role", "standalone")
+        if role == "replica":
+            alternate_ip = urlparse(str(config.get("primary_url") or "")).hostname or ""
+        elif role == "primary":
+            alternate_ip = urlparse(str(config.get("peer_url") or "")).hostname or ""
+        else:
+            alternate_ip = ""
+
+        if alternate_ip == local_ip:
+            alternate_ip = ""
+        # Retain the historical epoch field in the payload for older kiosks;
+        # current paired DesktopKiosk clients do not use it as write authority.
+        legacy_epoch = max(1, int(config.get("epoch", 1)))
+        return local_ip, alternate_ip, legacy_epoch
+
     def send_server_ip_to_all(self):
-        """Confirma y envía la IP central a todos los equipos configurados."""
+        """Distribuye ambas direcciones del centro a todos los kioscos."""
         if self._closing:
             return
         if not self.kiosks:
             cQMsgBox.information(
-                self.view, "Sin equipos", "No hay PCs registradas para enviarles la IP."
+                self.view, "Sin equipos", "No hay PCs registradas para enviarles las direcciones."
             )
             return
 
-        main_window = self.parent()
-        detect_server_ip = getattr(main_window, "detect_server_ip", None)
-        if not callable(detect_server_ip):
-            cQMsgBox.critical(
-                self.view, "Error al obtener la IP", "No se pudo determinar la IP del servidor."
-            )
-            return
-        server_ip = detect_server_ip()
-        if not server_ip or server_ip == "No disponible":
-            cQMsgBox.critical(
-                self.view, "Error al obtener la IP", "No se pudo determinar la IP del servidor."
-            )
+        try:
+            primary_ip, secondary_ip, cluster_epoch = self._get_center_addresses()
+        except ValueError as exc:
+            cQMsgBox.critical(self.view, "Error al obtener las direcciones", str(exc))
             return
 
+        alternate_label = secondary_ip or "sin configurar"
         answer = cQMsgBox.question(
             self.view,
-            "Enviar IP del servidor central a todas las PCs",
-            f"Se enviará la IP de este servidor central ({server_ip}) a las "
-            f"{len(self.kiosks)} PCs/kioscos configurados. Cada equipo guardará esta dirección "
-            "para comunicarse con DesktopKioskCenter y reportar su estado y accesos. "
-            "Esta acción no cambia la IP de red de las PCs. Los equipos que no respondan "
-            "se reportarán como fallidos. ¿Deseas continuar?",
+            "Enviar direcciones de los centros a todas las PCs",
+            f"Se distribuirán estas direcciones a los {len(self.kiosks)} kioscos:\n\n"
+            f"Preferida: {primary_ip}\nAlternativa: {alternate_label}\n\n"
+            "Cada equipo guardará ambas direcciones para intentar primero este centro "
+            "y recurrir al centro vinculado si no puede establecer conexión. Esta acción no cambia las "
+            "direcciones de red de los kioscos. ¿Deseas continuar?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -381,7 +410,12 @@ class EquipmentBackend(QObject):
             return
 
         worker = BulkReceiveIPWorker(
-            list(self.kiosks), self._auth_headers(), server_ip, max_workers=8
+            list(self.kiosks),
+            self._auth_headers(),
+            primary_ip,
+            secondary_ip,
+            max_workers=8,
+            cluster_epoch=cluster_epoch,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
@@ -531,22 +565,11 @@ class EquipmentBackend(QObject):
         if self._closing or index is None or not 0 <= index < len(self.kiosks):
             return
 
-        main_window = self.parent()
-        detect_server_ip = getattr(main_window, "detect_server_ip", None)
-        if not callable(detect_server_ip):
+        try:
+            primary_ip, secondary_ip, cluster_epoch = self._get_center_addresses()
+        except ValueError as exc:
             cQMsgBox.critical(
-                self.view,
-                "Error al obtener la IP",
-                "No se pudo determinar la IP del servidor.",
-            )
-            return
-
-        server_ip = detect_server_ip()
-        if not server_ip or server_ip == "No disponible":
-            cQMsgBox.critical(
-                self.view,
-                "Error al obtener la IP",
-                "No se pudo determinar la IP del servidor.",
+                self.view, "Error al obtener las direcciones", str(exc)
             )
             return
 
@@ -555,7 +578,9 @@ class EquipmentBackend(QObject):
             kiosk,
             self._base_url(kiosk),
             self._auth_headers(),
-            server_ip,
+            primary_ip,
+            secondary_ip,
+            cluster_epoch=cluster_epoch,
         )
         self._workers.add(worker)
         worker.signals.success.connect(self.on_receive_ip_success)
@@ -588,10 +613,85 @@ class EquipmentBackend(QObject):
         except (TypeError, ValueError):
             return None
 
-    def poll_status(self):
-        """Lee los estados persistidos por heartbeat; no consulta cada PC directamente."""
+    def refresh_managed_kiosks(self):
+        """Actualiza la lista local cuando otro centro la modifica mediante replicación."""
         if self._closing:
             return
+
+        try:
+            stored = self.database.list_managed_kiosks()
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "No se pudo actualizar la lista de equipos desde SQLite."
+            )
+            return
+
+        def signature(items):
+            return tuple(
+                (
+                    str(item.get("id") or ""),
+                    str(item.get("name") or ""),
+                    str(item.get("host") or ""),
+                    int(item.get("port", 7085)),
+                    str(item.get("token") or ""),
+                )
+                for item in items
+            )
+
+        if signature(stored) == signature([asdict(kiosk) for kiosk in self.kiosks]):
+            return
+
+        previous_by_id = {str(kiosk.id): kiosk for kiosk in self.kiosks}
+        selected_id = (
+            str(self.kiosks[self.selected_index].id)
+            if self.selected_index is not None
+            and 0 <= self.selected_index < len(self.kiosks)
+            else None
+        )
+        previous_selected = previous_by_id.get(selected_id) if selected_id else None
+        try:
+            editor_name, editor_host = self.view.get_editor_values()
+            editor_is_clean = bool(
+                previous_selected
+                and editor_name == previous_selected.name
+                and editor_host == previous_selected.host
+            )
+        except Exception:
+            editor_is_clean = False
+
+        refreshed = []
+        for item in stored:
+            kiosk = Kiosk(**item)
+            previous = previous_by_id.get(str(kiosk.id))
+            if previous is not None:
+                kiosk.state = previous.state
+                kiosk.locked_seconds = previous.locked_seconds
+            refreshed.append(kiosk)
+
+        self.kiosks = refreshed
+        selected_index = next(
+            (
+                index for index, kiosk in enumerate(self.kiosks)
+                if selected_id and str(kiosk.id) == selected_id
+            ),
+            None,
+        )
+        self.selected_index = selected_index
+        self.view.set_equipment_rows(self.kiosks, selected_index)
+
+        if selected_id and selected_index is None:
+            self.view.set_editor_enabled(False)
+            self.view.clear_editor()
+        elif selected_index is not None and editor_is_clean:
+            self.view.set_editor_values(self.kiosks[selected_index])
+
+    def poll_status(self):
+        """Actualiza la lista replicada y lee estados persistidos por heartbeat."""
+        if self._closing:
+            return
+
+        self.refresh_managed_kiosks()
 
         try:
             heartbeat_by_ip = {

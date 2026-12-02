@@ -1,12 +1,16 @@
 """Pruebas del contrato REST sin abrir sockets TCP."""
 import tempfile
 import threading
+import sys
+from types import SimpleNamespace
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from api_server import ApiServer, create_api_app
 from database import Database
+from sync_engine import SyncEngine, configure_primary, join_primary, load_sync_config
 
 
 class ApiTests(unittest.TestCase):
@@ -19,6 +23,114 @@ class ApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def test_stale_center_epoch_is_rejected_before_handling_api_request(self):
+        with patch("api_server.load_sync_config", return_value={"epoch": 2}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "3"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["error"], "center_epoch_stale")
+        self.assertIsNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
+
+    def test_paired_replica_accepts_newer_kiosk_epoch_as_local_writer(self):
+        active_replica = {
+            "node_id": "pc-b",
+            "cluster_id": "shared-cluster",
+            "role": "replica",
+            "primary_node_id": "pc-a",
+            "primary_url": "http://pc-a.test:7085",
+            "shared_secret": "shared-secret-for-test",
+            "epoch": 1,
+        }
+        with patch("api_server.load_sync_config", return_value=active_replica):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "7"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
+
+
+    def test_pairing_api_handshake_accepts_pin_and_saves_both_node_identities(self):
+        primary_config_path = Path(self.temp_dir.name) / "pc1-sync.json"
+        replica_config_path = Path(self.temp_dir.name) / "pc2-sync.json"
+        pairing = configure_primary(primary_config_path)
+        primary_config = load_sync_config(primary_config_path)
+        primary_id = primary_config["node_id"]
+
+        engine = SyncEngine(self.db, primary_config_path)
+        pair_client = create_api_app(self.db, sync_engine=engine).test_client()
+
+        class FakeResponse:
+            def __init__(self, response):
+                self.status_code = response.status_code
+                self._response = response
+
+            def json(self):
+                return self._response.get_json()
+
+        def fake_post(url, json, timeout):
+            self.assertEqual(url, "http://192.0.2.10:7085/api/v1/sync/pair")
+            self.assertEqual(timeout, (3, 8))
+            response = pair_client.post("/api/v1/sync/pair", json=json)
+            return FakeResponse(response)
+
+        requests_shim = SimpleNamespace(
+            RequestException=Exception,
+            post=fake_post,
+        )
+        with patch("sync_engine.SYNC_CONFIG_FILE", primary_config_path), \
+             patch(
+                 "api_server.load_sync_config",
+                 side_effect=lambda: load_sync_config(primary_config_path),
+             ), \
+             patch.dict(sys.modules, {"requests": requests_shim}):
+            joined = join_primary(
+                "http://192.0.2.10:7085",
+                pairing["pairing_code"],
+                path=replica_config_path,
+                advertised_url="http://192.0.2.11:7085",
+                preflight_checked=True,
+            )
+
+        saved_primary = load_sync_config(primary_config_path)
+        saved_replica = load_sync_config(replica_config_path)
+        self.assertEqual(joined["primary_node_id"], primary_id)
+        self.assertEqual(saved_primary["peer_node_id"], saved_replica["node_id"])
+        self.assertEqual(saved_primary["peer_url"], "http://192.0.2.11:7085")
+        self.assertEqual(saved_replica["primary_node_id"], primary_id)
+        self.assertEqual(saved_replica["primary_url"], "http://192.0.2.10:7085")
+        self.assertEqual(saved_replica["role"], "replica")
+        self.assertEqual(saved_replica["shared_secret"], saved_primary["shared_secret"])
+        self.assertEqual(saved_primary["pairing_code"], "")
+        with self.db.connection() as connection:
+            bootstrap = connection.execute(
+                "SELECT value FROM sync_meta WHERE key='bootstrap_complete'"
+            ).fetchone()
+        self.assertEqual(str(bootstrap[0]), "1")
+
+    def test_invalid_center_epoch_header_is_rejected(self):
+        with patch("api_server.load_sync_config", return_value={"epoch": 2}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-Center-Epoch": "two"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 2, "time_string": "00:00:01"},
+                },
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "invalid_center_epoch")
 
     def test_student_registers_and_duplicate_returns_409(self):
         payload = {
@@ -51,6 +163,70 @@ class ApiTests(unittest.TestCase):
             "unlocked": False,
             "message": "El correo electrónico o expediente ya se encuentra registrado. Inicie sesión.",
         })
+
+    def test_repeated_login_request_id_deduplicates_both_audit_tables(self):
+        self.db.add_internal_student({
+            "nombres": "Lucía",
+            "apellidos": "Prueba",
+            "email": "lucia.retry@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "RETRY-100",
+        })
+        headers = {"X-Request-ID": "webview-request-123"}
+
+        payload = {
+            "action": "unlock_login",
+            "data": {
+                "usuario": "lucia.retry@example.com",
+                "contrasena": "provided-by-kiosk",
+            },
+        }
+        first = self.client.post(
+            "/api/v1/auth-client-pc/login", json=payload, headers=headers
+        )
+        second = self.client.post(
+            "/api/v1/auth-client-pc/login", json=payload, headers=headers
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+
+        with self.db.connection() as connection:
+            received_count = connection.execute(
+                "SELECT COUNT(*) FROM received_logins WHERE request_id=?",
+                ("webview-request-123",),
+            ).fetchone()[0]
+            access_count = connection.execute(
+                "SELECT COUNT(*) FROM access_logs WHERE request_id=?",
+                ("webview-request-123",),
+            ).fetchone()[0]
+        self.assertEqual(received_count, 1)
+        self.assertEqual(access_count, 1)
+
+    def test_login_is_not_confirmed_when_access_audit_cannot_be_persisted(self):
+        self.db.add_internal_student({
+            "nombres": "Ana",
+            "apellidos": "Ejemplo",
+            "email": "ana.audit@example.com",
+            "facultad": "Facultad de Artes",
+            "expediente": "AUDIT-100",
+        })
+
+        def unavailable(**_kwargs):
+            raise ConnectionError("primary unavailable")
+
+        self.db.record_received_login = unavailable
+        self.db.record_access_log = unavailable
+
+        result = self.client.post("/api/v1/auth-client-pc/login", json={
+            "action": "unlock_login",
+            "data": {
+                "usuario": "ana.audit@example.com",
+                "contrasena": "provided-by-kiosk",
+            },
+        })
+        self.assertEqual(result.status_code, 503)
+        self.assertFalse(result.get_json()["unlocked"])
+        self.assertIn("base principal", result.get_json()["message"])
 
     def test_student_registration_email_must_be_unique_across_user_types(self):
         self.db.add_external_user({

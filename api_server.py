@@ -10,6 +10,14 @@ from werkzeug.serving import make_server
 
 from database import Database
 from user_catalogs import INTERNAL_STAFF_TYPES
+from sync_engine import (
+    REMOTE_WRITE_METHODS,
+    SyncEngine,
+    SyncReplicator,
+    accept_pairing,
+    load_sync_config,
+    verify_sync_request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +27,15 @@ DUPLICATE_STUDENT_MESSAGE = "El correo electrónico o expediente ya se encuentra
 STUDENT_REGISTERED_MESSAGE = "Registro de alumno completado con éxito."
 EXTERNAL_REGISTERED_MESSAGE = "Registro de usuario completado con éxito."
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
-def create_api_app(database: Database) -> Flask:
+def create_api_app(database: Database, sync_engine: SyncEngine | None = None) -> Flask:
     """Crea la app Flask para servirla o probarla sin abrir un puerto TCP."""
     app = Flask("DesktopKioskCenterAPI")
+    sync_engine = sync_engine or SyncEngine(database)
+    app.extensions["desktopkioskcenter_sync_engine"] = sync_engine
+    sync_pair_lock = threading.Lock()
 
     def response(unlocked: bool, message: str, status: int):
         return jsonify({"unlocked": unlocked, "message": message}), status
@@ -39,8 +51,45 @@ def create_api_app(database: Database) -> Flask:
             return None, response(False, "El campo «data» debe ser un objeto JSON.", 400)
         return data, None
 
+    @app.before_request
+    def enforce_center_authority_epoch():
+        # The kiosk remembers the newest authority generation it has received.
+        # Reject an older, restarted primary before any login, registration or
+        # heartbeat can write to its divergent database.
+        if not request.path.startswith("/api/v1/") or request.path.startswith("/api/v1/sync/"):
+            return None
+        supplied_epoch = request.headers.get("X-Center-Epoch")
+        if supplied_epoch is None:
+            return None  # Compatibility with older DesktopKiosk installations.
+        if not re.fullmatch(r"\d{1,10}", supplied_epoch.strip()):
+            return jsonify({"error": "invalid_center_epoch"}), 400
+        config = load_sync_config()
+        requested_epoch = int(supplied_epoch)
+        # In a paired active-active group, either centre remains a valid writer.
+        # The epoch is retained for client compatibility, but it is not a
+        # single-writer lease and cannot reject a write during a partition.
+        if (
+            config.get("cluster_id")
+            and config.get("shared_secret")
+            and config.get("role") in {"primary", "replica"}
+        ):
+            return None
+        current_epoch = max(1, int(config.get("epoch", 1)))
+        if requested_epoch > current_epoch:
+            return jsonify({
+                "error": "center_epoch_stale",
+                "message": "Este centro pertenece a una generación de autoridad anterior. Se intentará el otro centro configurado.",
+                "current_epoch": current_epoch,
+                "requested_epoch": requested_epoch,
+            }), 409
+        return None
+
     def kiosk_name():
         return (request.headers.get("X-Kiosk-Name") or "Cliente API").strip()[:200]
+
+    def current_request_id():
+        value = str(request.headers.get("X-Request-ID") or "").strip()
+        return value if REQUEST_ID_RE.fullmatch(value) else ""
 
     def safe_request_log(identifier, user_type, action, result, message):
         # Marca el evento para que after_request no lo registre por duplicado.
@@ -55,9 +104,12 @@ def create_api_app(database: Database) -> Flask:
                 action=str(action or "")[:100],
                 result=str(result or "")[:100],
                 message=str(message or "")[:500],
+                request_id=current_request_id(),
             )
+            return True
         except Exception:
             logger.exception("No se pudo guardar el log de una petición REST.")
+            return False
 
     def safe_access_log(record, fallback_identifier=""):
         try:
@@ -69,9 +121,12 @@ def create_api_app(database: Database) -> Flask:
                 facultad=str(record.get("facultad", "") or ""),
                 universidad_externa=str(record.get("universidad", "") or ""),
                 tipo_usuario=str(record.get("tipo_usuario", "") or ""),
+                request_id=current_request_id(),
             )
+            return True
         except Exception:
             logger.exception("No se pudo guardar el log de un acceso REST.")
+            return False
 
     @app.get("/api/v1/catalog/faculties")
     def faculty_catalog():
@@ -106,8 +161,18 @@ def create_api_app(database: Database) -> Flask:
             safe_request_log(identifier, "", "unlock_login", "no registrado", LOGIN_UNKNOWN_MESSAGE)
             return response(False, LOGIN_UNKNOWN_MESSAGE, 401)
 
-        safe_request_log(identifier, user.get("tipo_usuario", ""), "unlock_login", "registrado", "Sesión iniciada correctamente.")
-        safe_access_log(user, fallback_identifier=identifier)
+        request_logged = safe_request_log(
+            identifier, user.get("tipo_usuario", ""), "unlock_login",
+            "registrado", "Sesión iniciada correctamente."
+        )
+        access_logged = safe_access_log(user, fallback_identifier=identifier)
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El Centro no pudo confirmar el registro del acceso en la base principal. "
+                "No se inició la sesión; comprueba la conexión de sincronización.",
+                503,
+            )
         return response(True, "Sesión iniciada correctamente.", 200)
 
     @app.post("/api/v1/users/register/alumno")
@@ -145,12 +210,30 @@ def create_api_app(database: Database) -> Flask:
         except sqlite3.IntegrityError:
             safe_request_log(email, "Alumno interno", "registro_alumno", "duplicado", DUPLICATE_STUDENT_MESSAGE)
             return response(False, DUPLICATE_STUDENT_MESSAGE, 409)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro de alumno en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except sqlite3.Error:
             logger.exception("Falló el registro de un alumno.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
 
-        safe_request_log(email, "Alumno interno", "registro_alumno", "registrado", STUDENT_REGISTERED_MESSAGE)
-        safe_access_log({**record, "tipo_usuario": "Alumno interno"}, fallback_identifier=expediente)
+        request_logged = safe_request_log(
+            email, "Alumno interno", "registro_alumno", "registrado", STUDENT_REGISTERED_MESSAGE
+        )
+        access_logged = safe_access_log(
+            {**record, "tipo_usuario": "Alumno interno"}, fallback_identifier=expediente
+        )
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El alumno se guardó, pero no se pudo confirmar su auditoría en la base principal. "
+                "Comprueba la sincronización antes de repetir el registro.",
+                503,
+            )
         return response(True, STUDENT_REGISTERED_MESSAGE, 201)
 
     @app.post("/api/v1/users/register/personal")
@@ -208,6 +291,13 @@ def create_api_app(database: Database) -> Flask:
                 employee_number, user_type, "registro_personal", "duplicado", message
             )
             return response(False, message, 409)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro de personal en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except (sqlite3.Error, ValueError):
             logger.exception("Falló el registro de un docente o administrativo.")
             return response(
@@ -217,13 +307,20 @@ def create_api_app(database: Database) -> Flask:
             )
 
         message = f"Registro de {user_type.lower()} completado con éxito."
-        safe_request_log(
+        request_logged = safe_request_log(
             employee_number, user_type, "registro_personal", "registrado", message
         )
-        safe_access_log(
+        access_logged = safe_access_log(
             {**record, "expediente": employee_number},
             fallback_identifier=employee_number,
         )
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El registro de personal se guardó, pero no se pudo confirmar su auditoría "
+                "en la base principal. Comprueba la sincronización antes de repetirlo.",
+                503,
+            )
         return response(True, message, 201)
 
     @app.post("/api/v1/users/register/externo")
@@ -294,13 +391,131 @@ def create_api_app(database: Database) -> Flask:
         except ValueError as exc:
             safe_request_log(email or names, user_type, "registro_externo", "validación fallida", str(exc))
             return response(False, str(exc), 400)
+        except ConnectionError:
+            logger.exception("No se pudo confirmar el registro externo en el nodo principal.")
+            return response(
+                False,
+                "El nodo principal no está disponible; el registro no se confirmó.",
+                503,
+            )
         except sqlite3.Error:
             logger.exception("Falló el registro de un usuario externo.")
             return response(False, "No se pudo completar el registro por un error de almacenamiento.", 500)
 
-        safe_request_log(email or names, user_type, "registro_externo", "registrado", EXTERNAL_REGISTERED_MESSAGE)
-        safe_access_log(record)
+        request_logged = safe_request_log(
+            email or names, user_type, "registro_externo", "registrado", EXTERNAL_REGISTERED_MESSAGE
+        )
+        access_logged = safe_access_log(record)
+        if not request_logged or not access_logged:
+            return response(
+                False,
+                "El usuario se guardó, pero no se pudo confirmar su auditoría en la base principal. "
+                "Comprueba la sincronización antes de repetir el registro.",
+                503,
+            )
         return response(True, EXTERNAL_REGISTERED_MESSAGE, 201)
+
+    @app.post("/api/v1/sync/pair")
+    def sync_pair():
+        """Empareja una única réplica usando un código de un solo uso."""
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        sync_engine.config.update(load_sync_config())
+        node_id = str(payload.get("node_id") or "").strip()
+        pairing_code = str(payload.get("pairing_code") or "")
+        if not node_id or len(node_id) > 100 or not pairing_code:
+            return jsonify({"ok": False, "message": "Faltan los datos de emparejamiento."}), 400
+        peer_url = str(payload.get("peer_url") or "").strip()
+        if not re.fullmatch(r"\d{6}", pairing_code):
+            return jsonify({
+                "ok": False,
+                "message": "El código de emparejamiento debe contener seis dígitos.",
+            }), 400
+        with sync_pair_lock:
+            ok, message = accept_pairing(
+                sync_engine.config, node_id, pairing_code, peer_url
+            )
+            if not ok:
+                return jsonify({"ok": False, "message": message}), 403
+            with database.connection() as connection:
+                connection.execute(
+                    "UPDATE sync_meta SET value='1' WHERE key='bootstrap_complete'"
+                )
+            result = {
+                "ok": True,
+                "cluster_id": sync_engine.config["cluster_id"],
+                "primary_node_id": sync_engine.config["node_id"],
+                "shared_secret": sync_engine.config["shared_secret"],
+                "epoch": int(sync_engine.config.get("epoch", 1)),
+            }
+        return jsonify(result), 200
+
+    @app.get("/api/v1/sync/status")
+    def sync_status():
+        """Devuelve estado local, sin exponer credenciales ni secretos."""
+        sync_engine.config.update(load_sync_config())
+        return jsonify(sync_engine.status()), 200
+
+    def authorize_sync_request():
+        sync_engine.config.update(load_sync_config())
+        if not verify_sync_request(request, sync_engine.config, database):
+            return jsonify({"ok": False, "message": "Solicitud de sincronización no autorizada."}), 403
+        return None
+
+    @app.post("/api/v1/sync/pull")
+    def sync_pull():
+        error = authorize_sync_request()
+        if error is not None:
+            return error
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        try:
+            after_sequence = int(payload.get("after_sequence", 0))
+            if after_sequence < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "message": "after_sequence no es válido."}), 400
+        try:
+            result = sync_engine.build_pull_response(
+                after_sequence=after_sequence,
+                bootstrap=bool(payload.get("bootstrap")),
+                requesting_node=str(payload.get("node_id") or ""),
+            )
+        except PermissionError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 403
+        except (ValueError, sqlite3.Error) as exc:
+            logger.exception("No se pudo preparar el lote de sincronización.")
+            return jsonify({"ok": False, "message": str(exc)}), 500
+        return jsonify(result), 200
+
+    @app.post("/api/v1/sync/execute")
+    def sync_execute():
+        """Ejecuta una mutación autorizada en la base principal."""
+        error = authorize_sync_request()
+        if error is not None:
+            return error
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "message": "El cuerpo debe ser JSON."}), 400
+        method_name = str(payload.get("method") or "")
+        args = payload.get("args", [])
+        kwargs = payload.get("kwargs", {})
+        if method_name not in REMOTE_WRITE_METHODS:
+            return jsonify({"ok": False, "message": "La operación no está permitida."}), 403
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
+            return jsonify({"ok": False, "message": "Los argumentos de la operación no son válidos."}), 400
+        try:
+            result = getattr(database, method_name)(*args, **kwargs)
+            return jsonify({"ok": True, "result": result, "sequence": sync_engine.latest_sequence()}), 200
+        except sqlite3.IntegrityError as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 409
+        except (ValueError, TypeError) as exc:
+            return jsonify({"ok": False, "message": str(exc)}), 400
+        except Exception:
+            logger.exception("Falló una operación remota (%s).", method_name)
+            return jsonify({"ok": False, "message": "El nodo principal no pudo completar la operación."}), 500
 
     @app.get("/ping")
     def ping():
@@ -419,11 +634,13 @@ class ApiServer:
         self.host = host or os.environ.get("DESKTOPKIOSKCENTER_API_HOST", "0.0.0.0")
         self.port = int(port if port is not None else os.environ.get("DESKTOPKIOSKCENTER_API_PORT", "7085"))
         self.database = database
-        self.app = create_api_app(database)
+        self.sync_engine = SyncEngine(database)
+        self.app = create_api_app(database, sync_engine=self.sync_engine)
         self._server = None
         self._thread = None
         self._heartbeat_monitor_stop = threading.Event()
         self._heartbeat_monitor_thread = None
+        self._sync_replicator_thread = None
 
     def _monitor_stale_heartbeats(self):
         """Marca como offline a los clientes tras cuatro segundos sin heartbeat."""
@@ -450,12 +667,24 @@ class ApiServer:
             daemon=True,
         )
         self._heartbeat_monitor_thread.start()
+        # The loop stays resident so a node configured from the UI can start
+        # replicating without requiring an application restart.
+        replicator = SyncReplicator(self.sync_engine, self._heartbeat_monitor_stop)
+        self._sync_replicator_thread = threading.Thread(
+            target=replicator.run,
+            name="DesktopKioskCenter-SyncReplicator",
+            daemon=True,
+        )
+        self._sync_replicator_thread.start()
 
     def stop(self):
         self._heartbeat_monitor_stop.set()
         if self._heartbeat_monitor_thread is not None:
             self._heartbeat_monitor_thread.join(timeout=2)
         self._heartbeat_monitor_thread = None
+        if self._sync_replicator_thread is not None:
+            self._sync_replicator_thread.join(timeout=3)
+        self._sync_replicator_thread = None
         if self._server is None:
             return
         self._server.shutdown()
