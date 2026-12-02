@@ -11,6 +11,10 @@ from unittest.mock import patch
 from devtools.lab_runtime import (
     compare_profile_databases,
     get_lab_root,
+    client_loopback_ip,
+    build_client_settings_ini,
+    validate_client_executable,
+    validate_client_profile_path,
     validate_lab_ip,
     validate_lab_profile_path,
     LabManager,
@@ -221,6 +225,62 @@ class DevToolsPairingFlowTests(unittest.TestCase):
             self.assertTrue(result["paired"])
             self.assertEqual(load_sync_config(pc1_config_path)["peer_node_id"], "devtools-pc2")
             self.assertEqual(load_sync_config(pc2_config_path)["primary_node_id"], "devtools-pc1")
+
+
+
+class DevToolsRealClientTests(unittest.TestCase):
+    def test_client_addresses_are_fixed_distinct_loopback_addresses(self):
+        self.assertEqual(client_loopback_ip(1), "127.0.0.12")
+        self.assertEqual(client_loopback_ip(2), "127.0.0.13")
+        with self.assertRaises(ValueError):
+            client_loopback_ip(3)
+
+    def test_client_profile_is_inside_the_active_session(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DesktopKioskCenter" / "DevLab"
+            session = root / "Session-integration"
+            expected = session / "Clients" / "Client-1"
+            self.assertEqual(
+                validate_client_profile_path(session, 1, root),
+                expected.resolve(),
+            )
+            with self.assertRaises(ValueError):
+                validate_client_profile_path(Path(temp_dir) / "Outside", 1, root)
+
+    def test_client_settings_ini_contains_both_centers_and_token(self):
+        import configparser
+        from io import StringIO
+
+        source = build_client_settings_ini("127.0.0.10", "127.0.0.11")
+        parser = configparser.ConfigParser()
+        parser.read_file(StringIO(source))
+        self.assertEqual(parser.get("network", "primary_center_ip"), "127.0.0.10")
+        self.assertEqual(parser.get("network", "secondary_center_ip"), "127.0.0.11")
+        self.assertEqual(parser.get("network", "server_control_ip"), "127.0.0.10")
+        self.assertEqual(parser.get("security", "api_token"), "UAQinformatizacion7085")
+        with self.assertRaises(ValueError):
+            build_client_settings_ini("127.0.0.10", "127.0.0.10")
+        with self.assertRaises(ValueError):
+            build_client_settings_ini("192.168.1.10", "127.0.0.11")
+
+    def test_client_executable_must_be_an_existing_exe_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            executable = Path(temp_dir) / "DesktopKiosk.exe"
+            executable.write_bytes(b"test")
+            self.assertEqual(validate_client_executable(executable), executable.resolve())
+            invalid = Path(temp_dir) / "DesktopKiosk.txt"
+            invalid.write_text("not an executable", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                validate_client_executable(invalid)
+
+    def test_manager_exposes_empty_client_status_before_a_session(self):
+        manager = LabManager()
+        status = manager.client_status(1)
+        self.assertEqual(status["ip"], "127.0.0.12")
+        self.assertFalse(status["running"])
+        self.assertFalse(status["webview_ready"])
+        self.assertEqual(status["centers"], {"PC1": None, "PC2": None})
+
 
 
 

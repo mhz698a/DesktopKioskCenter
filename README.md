@@ -129,3 +129,6 @@ permisos de administrador porque configura el certificado y la regla de firewall
 ## Manual de usuario
 
 Consulta el [Manual de usuario de DesktopKioskCenter](docs/Manual_de_usuario_DesktopKioskCenter.md) para los procedimientos de operación y administración del centro.
+
+
+El [laboratorio DevTools](docs/DEVTOOLS.md) también puede iniciar uno o dos procesos DesktopKiosk reales con perfiles AppData/WebView2 aislados para probar su integración con los dos centros.

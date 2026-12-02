@@ -20,17 +20,59 @@ En el panel introduce las IP de PC1 y PC2. Los valores iniciales son `127.0.0.10
 
 Para verificar la operación activo-activo, usa **Probar escritura bidireccional con el otro centro apagado**. La prueba detiene PC2 y registra desde PC1; después espera la sincronización y convergencia. A continuación detiene PC1 y registra desde PC2, y comprueba la recuperación en sentido inverso. No se aprueba si las tablas difieren, quedan eventos pendientes, existen conflictos o no se confirman ambos cursores.
 
-## Olvidar la IP emparejada y sustituir el equipo
+## Simular clientes DesktopKiosk reales
 
-El botón **Olvidar IP y preparar PC2 nueva** simula la pérdida de la PC emparejada:
+La sección **Clientes simulados · DesktopKiosk real** permite ejecutar el ejecutable Windows de DesktopKiosk dentro del escenario de dos centros. No utiliza una imitación HTTP: inicia el proceso C++ real, su servidor HTTP local, WebView2 y la interfaz incluida en el ejecutable.
 
-- Revoca la identidad y la clave compartida del vínculo anterior desde PC1.
-- Conserva la SQLite, los registros locales y la outbox del centro que permanece.
-- Archiva el perfil DevLab del equipo sustituido, sin borrarlo de inmediato.
-- Crea una identidad limpia para la nueva PC2, inicia ambos procesos y genera un PIN nuevo.
-- Al introducir el nuevo PIN, el equipo nuevo se vincula mediante el mismo flujo HTTP de producción.
+### Preparación
 
-El perfil archivado de la PC anterior permanece dentro de la carpeta Session-* hasta eliminar la sesión de laboratorio. En producción, **Olvidar centro emparejado** aparece cuando el otro centro no tiene contacto. Al confirmar, invalida la identidad y el secreto anteriores, conserva la base y los cambios pendientes del centro actual y genera un PIN nuevo. Los cambios que existan únicamente en el equipo perdido no pueden recuperarse desde el centro superviviente.
+1. Ejecuta DevTools en Windows.
+2. Inicia PC1 y PC2 y completa el emparejamiento con PIN. Ambos centros deben estar activos y vinculados.
+3. Compila DesktopKiosk para la misma arquitectura del Windows de pruebas y selecciona su archivo `DesktopKiosk.exe` con **Examinar**.
+4. Selecciona uno o dos clientes y pulsa **Iniciar clientes seleccionados**.
+
+DevTools reserva estas direcciones loopback y el puerto TCP 7085:
+
+| Proceso | IP local | Puerto |
+|---|---:|---:|
+| DesktopKiosk Cliente 1 | `127.0.0.12` | `7085` |
+| DesktopKiosk Cliente 2 | `127.0.0.13` | `7085` |
+
+Las direcciones de los centros continúan siendo `127.0.0.10` y `127.0.0.11`. Cada cliente recibe en su `settings.ini` la IP preferida del centro que inició el vínculo y la IP alternativa del otro centro. El laboratorio espera a que `/ping` confirme que WebView2 ya terminó de cargar; que el puerto esté abierto no basta para declarar el cliente listo.
+
+### Ventanas y control
+
+Cada cliente aparece en una ventana redimensionable identificada como **DesktopKiosk - DevTools Cliente N**. Se pueden abrir ambas ventanas simultáneamente. Desde el panel se puede consultar el estado del proceso, la carga de WebView2 y el último heartbeat recibido por PC1 y PC2.
+
+Los controles permiten detener todos los clientes, detener uno o reiniciar una instancia individual. Un reinicio conserva su perfil y su `settings.ini`; no crea una identidad nueva.
+
+### Aislamiento de datos
+
+Los perfiles de clientes viven dentro de la misma sesión aislada de los centros:
+
+`%APPDATA%\DesktopKioskCenter\DevLab\Session-<id>\Clients\Client-1\`
+
+`%APPDATA%\DesktopKioskCenter\DevLab\Session-<id>\Clients\Client-2\`
+
+Dentro de cada carpeta se separan `AppData\Roaming`, `AppData\Local` y `Temp`. Por ello, `settings.ini`, el token local de API y el perfil de WebView2 no se mezclan entre instancias ni con el perfil de usuario de producción. La identidad simulada y sus heartbeats se registran con las IP `.12` y `.13` únicamente en las bases SQLite de la sesión DevLab.
+
+El Centro acepta el encabezado `X-DevTools-Client-IP` solo cuando su proceso fue iniciado con `DESKTOPKIOSKCENTER_DEVTOOLS=1`, y únicamente si contiene una IPv4 de loopback. En ejecución normal se ignora ese encabezado y se usa la IP TCP real. DesktopKiosk también verifica que el perfil, la instancia y la IP correspondan a una carpeta `Session-*` del laboratorio antes de activar su modo visual.
+
+### Protecciones del modo de pruebas
+
+- La ventana del kiosco es redimensionable y no bloquea los atajos de teclado.
+- Cada proceso utiliza un mutex independiente y una carpeta WebView2 temporal diferente.
+- Las solicitudes de apagado o reinicio de Windows se rechazan en el servidor HTTP de DevTools con HTTP 403.
+- El modo no permite configurar IP de clientes fuera de las direcciones loopback reservadas.
+- El cliente sigue usando las mismas rutas REST de producción para login, catálogos y heartbeats.
+
+**Eliminar escenario** detiene también los clientes y borra exclusivamente la carpeta `Session-*` actual. No elimina ni modifica el ejecutable seleccionado ni la instalación normal de DesktopKiosk.
+
+### Alcance de la simulación
+
+Este laboratorio valida la ejecución real del cliente, sus ventanas, el servidor local, la carga de WebView2, el direccionamiento preferido/alternativo y los heartbeats que recibe cada centro. También permite revisar los registros y la sincronización de datos de prueba en las dos bases SQLite aisladas.
+
+No reproduce el Firewall de Windows, switches, cableado ni latencia de una LAN física. La prueba final de conectividad entre computadoras reales sigue siendo necesaria antes de desplegar producción.
 
 ## Datos y aislamiento
 
