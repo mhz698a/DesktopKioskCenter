@@ -129,7 +129,7 @@ class DatabaseTests(unittest.TestCase):
             "personal_uaq", identifier="UAQ-002"
         ))
 
-    def test_email_is_unique_across_internal_and_external_users):
+    def test_email_is_unique_across_internal_and_external_users(self):
         self.db.add_internal_student({
             "nombres": "Ana", "apellidos": "Prueba",
             "email": "Ana@example.com", "facultad": "Facultad de Informática",
