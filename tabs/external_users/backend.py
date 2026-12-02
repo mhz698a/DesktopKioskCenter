@@ -8,7 +8,7 @@ from database import Database
 from tabs.user_assignment import UserAssignmentController
 from user_record_dialog import UserRecordDialog
 
-FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Email"), ("tipo_usuario", "Tipo de usuario"), ("universidad", "Universidad Perteneciente")]
+FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Correo Electrónico"), ("tipo_usuario", "Tipo de usuario"), ("universidad", "Universidad Perteneciente")]
 
 
 class ExternalUsersBackend(QObject):

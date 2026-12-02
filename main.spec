@@ -26,6 +26,7 @@ added_files = [
 ]
 added_files.extend([
     (str(project_root / "icon.png"), "."),
+    (str(project_root / "docs" / "MANUAL_OPERACION.md"), "docs"),
 ])
 
 a = Analysis(
@@ -42,6 +43,7 @@ a = Analysis(
         "pollstatus",
         "action_req",
         "user_record_dialog",
+        "kiosk_settings_dialog",
         "tabs.registered_user_editor",
         "tabs.access_logs.build",
         "tabs.access_logs.backend",

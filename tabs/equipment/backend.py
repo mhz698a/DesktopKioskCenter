@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout,
 )
 
 from action_req import (
@@ -449,21 +449,30 @@ class EquipmentBackend(QObject):
         dialog.setWindowTitle("Credencial del administrador")
         dialog.setMinimumWidth(420)
 
-        username = QLineEdit("%admin7085%", dialog)
-        username.setReadOnly(True)
-        username.setToolTip("Selecciona el texto para copiarlo.")
-        password = QLineEdit(".%admin7085%", dialog)
-        password.setReadOnly(True)
-        password.setToolTip("Selecciona el texto para copiarlo.")
+        admin_command = QLineEdit("%admin7085%", dialog)
+        admin_command.setReadOnly(True)
+        admin_command.setToolTip("Selecciona el comando para copiarlo.")
+        end_command = QLineEdit("%end7085%", dialog)
+        end_command.setReadOnly(True)
+        end_command.setToolTip("Selecciona el comando para copiarlo.")
+        information = QLabel(
+            "Introduce cualquiera de estos comandos directamente en el campo de "
+            "identificador al elegir Alumnos UAQ o Docentes/Administrativos UAQ. "
+            "No requieren contraseña. El primero abre el menú del administrador; "
+            "el segundo cierra el kiosco.",
+            dialog,
+        )
+        information.setWordWrap(True)
 
         form = QFormLayout()
-        form.addRow("Usuario:", username)
-        form.addRow("Contraseña:", password)
+        form.addRow("Abrir menú:", admin_command)
+        form.addRow("Cerrar kiosco:", end_command)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
         buttons.rejected.connect(dialog.accept)
 
         layout = QVBoxLayout(dialog)
+        layout.addWidget(information)
         layout.addLayout(form)
         layout.addWidget(buttons)
         dialog.exec()

@@ -23,6 +23,7 @@ class EquipmentTab(QWidget):
     restart_all_requested = pyqtSignal()
     send_ip_all_requested = pyqtSignal()
     sync_settings_requested = pyqtSignal()
+    kiosk_settings_requested = pyqtSignal()
     delete_all_requested = pyqtSignal()
     admin_credentials_requested = pyqtSignal()
     selection_changed = pyqtSignal(int)
@@ -66,6 +67,13 @@ class EquipmentTab(QWidget):
         self.sync_settings_action.setStatusTip(self.sync_settings_action.toolTip())
         self.sync_settings_action.triggered.connect(
             lambda _checked=False: self.sync_settings_requested.emit()
+        )
+        kiosk_settings_action = toolbar.addAction("Opciones del kiosco")
+        kiosk_settings_action.setToolTip(
+            "Configura los campos de datos que se muestran en los kioscos."
+        )
+        kiosk_settings_action.triggered.connect(
+            lambda _checked=False: self.kiosk_settings_requested.emit()
         )
         delete_all_action = toolbar.addAction("Borrar todas las PCs")
         delete_all_action.triggered.connect(

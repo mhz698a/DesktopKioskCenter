@@ -8,7 +8,7 @@ from database import Database
 from tabs.user_assignment import UserAssignmentController
 from user_record_dialog import UserRecordDialog
 
-FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Correo electrónico"), ("facultad", "Facultad"), ("expediente", "Expediente")]
+FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Correo Institucional"), ("facultad", "Facultad"), ("expediente", "Expediente")]
 
 
 class InternalStudentsBackend(QObject):
@@ -94,6 +94,7 @@ class InternalStudentsBackend(QObject):
             FIELDS,
             self.view,
             faculties=self.database.list_faculties(),
+            optional_fields={"email"},
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

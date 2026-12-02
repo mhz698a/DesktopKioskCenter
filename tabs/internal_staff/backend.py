@@ -15,7 +15,7 @@ from user_record_dialog import UserRecordDialog
 FIELDS = [
     ("nombres", "Nombres"),
     ("apellidos", "Apellidos"),
-    ("email", "Correo electrónico"),
+    ("email", "Correo Institucional"),
     ("tipo_usuario", "Tipo de personal"),
     ("facultad", "Facultad"),
     ("numero_empleado", "No. de empleado"),
@@ -110,6 +110,7 @@ class InternalStaffBackend(QObject):
             self.view,
             faculties=self.database.list_faculties(),
             user_type_options=list(INTERNAL_STAFF_TYPES),
+            optional_fields={"email"},
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

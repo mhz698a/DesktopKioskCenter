@@ -21,6 +21,7 @@ from tabs.internal_staff.build import InternalStaffTab
 from faculty_catalog_dialog import FacultyCatalogDialog
 from external_user_catalog_dialog import ExternalUserCatalogDialog
 from sync_settings_dialog import SyncSettingsDialog
+from kiosk_settings_dialog import KioskSettingsDialog
 from sync_engine import load_sync_config
 from tabs.received_logins.backend import ReceivedLoginsBackend
 from tabs.received_logins.build import ReceivedLoginsTab
@@ -95,6 +96,7 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget(root)
         self.equipment_tab = EquipmentTab(self.tabs)
+        self.equipment_tab.kiosk_settings_requested.connect(self.open_kiosk_settings)
         self.internal_students_tab = InternalStudentsTab(self.tabs)
         self.internal_staff_tab = InternalStaffTab(self.tabs)
         self.external_users_tab = ExternalUsersTab(self.tabs)
@@ -271,6 +273,18 @@ class MainWindow(QMainWindow):
         dialog = SyncSettingsDialog(self.database, self)
         dialog.exec()
         self.update_server_ip()
+
+    def open_kiosk_settings(self):
+        dialog = KioskSettingsDialog(self.database, self)
+        if dialog.exec():
+            try:
+                dialog.save()
+            except Exception as exc:
+                from css.cQDialogs import cQMsgBox
+                cQMsgBox.critical(
+                    self, "No se pudieron guardar las opciones",
+                    f"El cambio no se guardó.\\n\\n{exc}",
+                )
 
     def update_server_ip(self):
         self.server_ip_label.setText(
