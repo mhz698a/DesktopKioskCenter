@@ -1,4 +1,5 @@
 """API REST de DesktopKioskCenter para registro y comprobación de usuarios."""
+import ipaddress
 import logging
 import os
 import re
@@ -84,6 +85,19 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             }), 409
         return None
 
+    def request_client_ip() -> str:
+        """Use a simulated source only inside an isolated DevTools center process."""
+        source_ip = (request.remote_addr or "").strip()
+        if os.environ.get("DESKTOPKIOSKCENTER_DEVTOOLS") == "1":
+            simulated_ip = str(request.headers.get("X-DevTools-Client-IP") or "").strip()
+            try:
+                parsed = ipaddress.ip_address(simulated_ip)
+                if parsed.version == 4 and str(parsed) in {"127.0.0.12", "127.0.0.13"}:
+                    return str(parsed)
+            except ValueError:
+                pass
+        return source_ip
+
     def kiosk_name():
         return (request.headers.get("X-Kiosk-Name") or "Cliente API").strip()[:200]
 
@@ -98,7 +112,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         try:
             database.record_received_login(
                 kiosk_name=kiosk_name(),
-                client_ip=(request.remote_addr or "")[:64],
+                client_ip=request_client_ip()[:64],
                 identifier=str(identifier or "")[:255],
                 user_type=str(user_type or "")[:100],
                 action=str(action or "")[:100],
@@ -544,12 +558,11 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 "message": "data.time_string debe tener formato HH:MM:SS.",
             }), 400
 
-        source_ip = request.remote_addr
+        source_ip = request_client_ip()
         if not source_ip:
             return jsonify({"status": "error", "message": "No se pudo determinar la IP de origen."}), 400
 
         try:
-            import ipaddress
             parsed_ip = ipaddress.ip_address(source_ip)
             if getattr(parsed_ip, "ipv4_mapped", None) is not None:
                 source_ip = str(parsed_ip.ipv4_mapped)

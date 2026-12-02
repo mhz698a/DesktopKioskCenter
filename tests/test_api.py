@@ -1,4 +1,5 @@
 """Pruebas del contrato REST sin abrir sockets TCP."""
+import os
 import tempfile
 import threading
 import sys
@@ -23,6 +24,40 @@ class ApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+
+    def test_devtools_heartbeat_uses_the_simulated_loopback_ip(self):
+        with patch.dict(os.environ, {"DESKTOPKIOSKCENTER_DEVTOOLS": "1"}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={
+                    "X-DevTools-Client-IP": "127.0.0.12",
+                    "X-Kiosk-Name": "DevTools Cliente 1",
+                },
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 1, "time_string": "00:00:03"},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        heartbeat = self.db.get_kiosk_heartbeat("127.0.0.12")
+        self.assertIsNotNone(heartbeat)
+        self.assertEqual(heartbeat["kiosk_name"], "DevTools Cliente 1")
+
+    def test_production_heartbeat_ignores_the_simulated_ip_header(self):
+        with patch.dict(os.environ, {"DESKTOPKIOSKCENTER_DEVTOOLS": "0"}):
+            response = self.client.post(
+                "/api/v1/health",
+                headers={"X-DevTools-Client-IP": "127.0.0.12"},
+                json={
+                    "action": "heartbeat",
+                    "data": {"status": 1, "time_string": "00:00:03"},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(self.db.get_kiosk_heartbeat("127.0.0.1"))
+        self.assertIsNone(self.db.get_kiosk_heartbeat("127.0.0.12"))
+
 
     def test_stale_center_epoch_is_rejected_before_handling_api_request(self):
         with patch("api_server.load_sync_config", return_value={"epoch": 2}):
