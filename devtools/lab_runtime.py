@@ -26,6 +26,62 @@ PROFILE_NAMES = {1: "PC1", 2: "PC2"}
 LAB_CENTER_PORT = 7085
 LAB_SERVICE_IPS = {1: "127.0.0.2", 2: "127.0.0.3"}
 DEFAULT_CENTER_IPS = {1: "127.0.0.10", 2: "127.0.0.11"}
+CLIENT_LOOPBACK_IPS = {1: "127.0.0.12", 2: "127.0.0.13"}
+CLIENT_PROFILE_NAMES = {1: "Client-1", 2: "Client-2"}
+CLIENT_API_TOKEN = "UAQinformatizacion7085"
+
+
+def client_loopback_ip(index: int) -> str:
+    """Return the fixed loopback address reserved for a simulated kiosk."""
+    try:
+        return CLIENT_LOOPBACK_IPS[int(index)]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("El índice de cliente debe ser 1 o 2.") from exc
+
+
+def validate_client_executable(value: str | Path) -> Path:
+    """Resolve an existing Windows DesktopKiosk executable."""
+    candidate = Path(value).expanduser().resolve()
+    if candidate.suffix.lower() != ".exe" or not candidate.is_file():
+        raise ValueError("Selecciona el ejecutable DesktopKiosk.exe.")
+    return candidate
+
+
+def validate_client_profile_path(
+    session_dir: Path | str,
+    index: int,
+    root: Path | str | None = None,
+) -> Path:
+    """Build the exact per-client profile path inside the active DevLab session."""
+    name = CLIENT_PROFILE_NAMES.get(int(index))
+    if name is None:
+        raise ValueError("El índice de cliente debe ser 1 o 2.")
+    session = Path(session_dir).expanduser().resolve()
+    lab_root = Path(root) if root is not None else get_lab_root()
+    lab_root = lab_root.expanduser().resolve()
+    try:
+        relative = session.relative_to(lab_root)
+    except ValueError as exc:
+        raise ValueError("La sesión del cliente debe estar dentro de DesktopKioskCenter/DevLab.") from exc
+    if len(relative.parts) != 1 or not relative.parts[0].casefold().startswith("session-"):
+        raise ValueError("La carpeta del cliente debe pertenecer a una sesión Session-*.")
+    return validate_lab_profile_path(session / "Clients" / name, lab_root)
+
+
+def build_client_settings_ini(primary_ip: str, secondary_ip: str) -> str:
+    """Create the exact isolated settings.ini consumed by DesktopKiosk."""
+    primary = validate_lab_ip(primary_ip)
+    secondary = validate_lab_ip(secondary_ip)
+    if primary == secondary:
+        raise ValueError("Las direcciones preferida y alternativa deben ser distintas.")
+    return (
+        "[network]\\n"
+        f"primary_center_ip={primary}\\n"
+        f"secondary_center_ip={secondary}\\n"
+        f"server_control_ip={primary}\\n"
+        "[security]\\n"
+        f"api_token={CLIENT_API_TOKEN}\\n"
+    )
 
 
 def validate_lab_ip(value: str) -> str:
@@ -189,6 +245,11 @@ class LabManager:
         self.proxy_port: int | None = LAB_CENTER_PORT
         self.active_primary_index: int | None = None
         self.pairing_code = ""
+        self.client_profiles: dict[int, Path] = {}
+        self.client_processes: dict[int, subprocess.Popen | None] = {1: None, 2: None}
+        self._client_log_handles: dict[int, Any] = {}
+        self.client_executable: Path | None = None
+        self.client_count = 0
 
     def _create_session(self) -> None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -206,7 +267,11 @@ class LabManager:
         metadata = {
             "created_at": datetime.now().astimezone().isoformat(),
             "profiles": {str(index): str(path) for index, path in self.profiles.items()},
-            "purpose": "Isolated two-node DesktopKioskCenter synchronization lab",
+            "client_profiles": {
+                str(index): str(validate_client_profile_path(self.session_dir, index, self.lab_root))
+                for index in (1, 2)
+            },
+            "purpose": "Isolated two-node DesktopKioskCenter and DesktopKiosk integration lab",
         }
         (self.session_dir / "session.json").write_text(
             json.dumps(metadata, indent=2, ensure_ascii=False),
@@ -274,6 +339,268 @@ class LabManager:
             raise
         self.processes[index] = process
         self._log_handles[index] = log_handle
+
+    def _client_profile_path(self, index: int) -> Path:
+        if self.session_dir is None:
+            raise RuntimeError("Primero inicia el escenario de los centros.")
+        return validate_client_profile_path(self.session_dir, index, self.lab_root)
+
+    def _client_environment(self, index: int) -> dict[str, str]:
+        if os.name != "nt":
+            raise RuntimeError("La ejecución del cliente DesktopKiosk requiere Windows.")
+        if self.active_primary_index not in (1, 2):
+            raise RuntimeError("No se pudo determinar el centro preferido del escenario.")
+
+        profile = self._client_profile_path(index)
+        roaming = profile / "AppData" / "Roaming"
+        local = profile / "AppData" / "Local"
+        temporary = profile / "Temp"
+        for directory in (roaming, local, temporary):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        other_index = 2 if self.active_primary_index == 1 else 1
+        preferred_ip = self.center_ips[self.active_primary_index]
+        alternate_ip = self.center_ips[other_index]
+        settings_file = roaming / "DesktopKiosk" / "settings.ini"
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
+        settings_file.write_text(
+            build_client_settings_ini(preferred_ip, alternate_ip),
+            encoding="utf-8",
+        )
+
+        client_ip = client_loopback_ip(index)
+        environment = os.environ.copy()
+        environment.update({
+            "APPDATA": str(roaming),
+            "LOCALAPPDATA": str(local),
+            "TEMP": str(temporary),
+            "TMP": str(temporary),
+            "DESKTOPKIOSK_DEVTOOLS_MODE": "1",
+            "DESKTOPKIOSK_DEVTOOLS_HOST_APPDATA": str(_user_data_root()),
+            "DESKTOPKIOSK_DEVTOOLS_PROFILE": str(profile),
+            "DESKTOPKIOSK_DEVTOOLS_INSTANCE_ID": CLIENT_PROFILE_NAMES[index],
+            "DESKTOPKIOSK_DEVTOOLS_CLIENT_IP": client_ip,
+            "DESKTOPKIOSK_DEVTOOLS_CLIENT_NAME": f"DevTools Cliente {index}",
+            "DESKTOPKIOSK_HTTP_BIND": client_ip,
+        })
+        return environment
+
+    def _ensure_client_equipment_records(self, count: int) -> None:
+        """Register simulated kiosks only in the isolated active-center database."""
+        if self.active_primary_index not in (1, 2):
+            raise RuntimeError("No hay un centro activo seleccionado.")
+        database_path = self._database_path(self.active_primary_index)
+        if not database_path.is_file():
+            raise RuntimeError("No se encontró la base SQLite aislada del Centro.")
+
+        with sqlite3.connect(str(database_path), timeout=5.0) as connection:
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(managed_kiosks)")
+            }
+            required = {"id", "name", "host", "port", "token", "sort_order"}
+            if not required.issubset(columns):
+                raise RuntimeError("La tabla de equipos del laboratorio no tiene el esquema esperado.")
+
+            next_order = int(
+                connection.execute("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM managed_kiosks").fetchone()[0]
+            )
+            for index in range(1, count + 1):
+                host = client_loopback_ip(index)
+                name = f"DevTools Cliente {index}"
+                existing = connection.execute(
+                    "SELECT id, name FROM managed_kiosks WHERE host = ?",
+                    (host,),
+                ).fetchone()
+                if existing:
+                    if existing[1] != name:
+                        raise RuntimeError(
+                            f"La IP reservada {host} ya pertenece a otro equipo del escenario."
+                        )
+                    continue
+                stable_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"{self.session_dir.name}:desktopkiosk-client:{index}",
+                ))
+                connection.execute(
+                    """INSERT INTO managed_kiosks
+                       (id, name, host, port, token, sort_order)
+                       VALUES (?, ?, ?, 7085, ?, ?)""",
+                    (stable_id, name, host, CLIENT_API_TOKEN, next_order),
+                )
+                next_order += 1
+
+    def _start_client_process(self, index: int) -> None:
+        if self.client_executable is None:
+            raise RuntimeError("Selecciona primero DesktopKiosk.exe.")
+        profile = self._client_profile_path(index)
+        environment = self._client_environment(index)
+        log_path = profile / "desktopkiosk.log"
+        log_handle = log_path.open("a", encoding="utf-8")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            process = subprocess.Popen(
+                [str(self.client_executable)],
+                cwd=str(self.client_executable.parent),
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=flags,
+            )
+        except Exception:
+            log_handle.close()
+            raise
+        self.client_profiles[index] = profile
+        self.client_processes[index] = process
+        self._client_log_handles[index] = log_handle
+
+    def _wait_for_client(self, index: int, timeout: float = 35.0) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        ip = client_loopback_ip(index)
+        url = f"http://{ip}:7085/ping"
+        while time.monotonic() < deadline:
+            process = self.client_processes.get(index)
+            if process is None or process.poll() is not None:
+                profile = self.client_profiles.get(index)
+                log_path = profile / "desktopkiosk.log" if profile else None
+                detail = ""
+                if log_path and log_path.is_file():
+                    detail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                raise RuntimeError(
+                    f"DesktopKiosk Cliente {index} terminó antes de cargar WebView2.\\n{detail}"
+                )
+            try:
+                payload = http_json(url, timeout=0.35)
+                if payload.get("status") == "ok" and payload.get("webview_ready") is True:
+                    return payload
+            except (OSError, ValueError, urllib.error.URLError):
+                pass
+            time.sleep(0.2)
+        raise TimeoutError(
+            f"DesktopKiosk Cliente {index} no terminó de cargar la interfaz WebView2 en 35 segundos."
+        )
+
+    def start_clients(self, executable: str | Path, count: int = 2) -> dict[str, Any]:
+        """Launch one or two real DesktopKiosk processes with isolated Windows/WebView2 profiles."""
+        if self.session_dir is None or self.proxy is None:
+            raise RuntimeError("Primero inicia y empareja el escenario de dos centros.")
+        if any(self.is_client_running(index) for index in (1, 2)):
+            raise RuntimeError("Detén los clientes actuales antes de iniciar otro escenario.")
+        try:
+            selected_count = int(count)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Selecciona uno o dos clientes.") from exc
+        if selected_count not in (1, 2):
+            raise ValueError("Selecciona uno o dos clientes.")
+        paired_states = [self.node_status(index) for index in (1, 2)]
+        if not all(state.get("paired") for state in paired_states):
+            raise RuntimeError("Empareja primero PC1 y PC2 para probar el cliente contra ambos centros.")
+        self.client_executable = validate_client_executable(executable)
+        self.client_count = selected_count
+        self._ensure_session()
+        self._ensure_client_equipment_records(selected_count)
+
+        started: list[int] = []
+        try:
+            for index in range(1, selected_count + 1):
+                self._start_client_process(index)
+                started.append(index)
+            ready = {
+                str(index): self._wait_for_client(index)
+                for index in started
+            }
+        except Exception:
+            for index in started:
+                self._stop_client_process(index)
+            raise
+        return {
+            "started": started,
+            "client_ips": {str(index): client_loopback_ip(index) for index in started},
+            "ready": ready,
+            "profile_root": str(self.session_dir / "Clients"),
+        }
+
+    def is_client_running(self, index: int) -> bool:
+        process = self.client_processes.get(index)
+        return process is not None and process.poll() is None
+
+    def _stop_client_process(self, index: int) -> None:
+        process = self.client_processes.get(index)
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        self.client_processes[index] = None
+        handle = self._client_log_handles.pop(index, None)
+        if handle is not None:
+            handle.close()
+
+    def stop_client(self, index: int) -> None:
+        if index not in (1, 2):
+            raise ValueError("El índice de cliente debe ser 1 o 2.")
+        self._stop_client_process(index)
+
+    def stop_clients(self) -> None:
+        for index in (1, 2):
+            self._stop_client_process(index)
+
+    def restart_client(self, index: int) -> dict[str, Any]:
+        if index not in (1, 2) or index > self.client_count:
+            raise ValueError("El cliente no forma parte del escenario actual.")
+        if self.client_executable is None:
+            raise RuntimeError("No hay un ejecutable DesktopKiosk seleccionado.")
+        self._stop_client_process(index)
+        self._start_client_process(index)
+        ready = self._wait_for_client(index)
+        return {"client": index, "ready": ready, "ip": client_loopback_ip(index)}
+
+    def client_status(self, index: int) -> dict[str, Any]:
+        if index not in (1, 2):
+            raise ValueError("El índice de cliente debe ser 1 o 2.")
+        process = self.client_processes.get(index)
+        running = process is not None and process.poll() is None
+        status: dict[str, Any] = {
+            "client": index,
+            "name": f"DevTools Cliente {index}",
+            "ip": client_loopback_ip(index),
+            "running": running,
+            "webview_ready": False,
+            "centers": {},
+        }
+        if running:
+            try:
+                payload = http_json(f"http://{status['ip']}:7085/ping", timeout=0.25)
+                status["webview_ready"] = bool(payload.get("webview_ready"))
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                status["error"] = str(exc)
+
+        for center_index in (1, 2):
+            if center_index not in self.profiles:
+                status["centers"][f"PC{center_index}"] = None
+                continue
+            database_path = self._database_path(center_index)
+            heartbeat = None
+            if database_path.is_file():
+                try:
+                    with sqlite3.connect(str(database_path), timeout=0.35) as connection:
+                        connection.row_factory = sqlite3.Row
+                        row = connection.execute(
+                            """SELECT h.client_ip, h.kiosk_name, h.status_code,
+                                      s.label AS status_label, h.time_string,
+                                      h.last_seen_at, h.updated_at
+                               FROM kiosk_heartbeats h
+                               LEFT JOIN kiosk_status_codes s ON s.status_code = h.status_code
+                               WHERE h.client_ip = ?""",
+                            (status["ip"],),
+                        ).fetchone()
+                        heartbeat = dict(row) if row else None
+                except sqlite3.Error:
+                    heartbeat = None
+            status["centers"][f"PC{center_index}"] = heartbeat
+        return status
 
     def _stop_process(self, index: int) -> None:
         process = self.processes.get(index)
@@ -556,6 +883,7 @@ class LabManager:
         return str(self.session_dir)
 
     def stop_all(self) -> None:
+        self.stop_clients()
         for index in (1, 2):
             self._stop_process(index)
         for proxy in list(self.proxies.values()):
@@ -776,3 +1104,7 @@ class LabManager:
         self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}
         self.active_primary_index = None
         self.pairing_code = ""
+        self.client_profiles = {}
+        self.client_processes = {1: None, 2: None}
+        self.client_executable = None
+        self.client_count = 0
