@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
     QFormLayout,
+    QLabel,
     QLineEdit,
     QVBoxLayout,
 )
@@ -31,7 +32,7 @@ class UserRecordDialog(cQDlg):
     def __init__(
         self, title, fields, parent=None, *, faculties=None, user_type_options=None,
         universities=None, university_required_types=None, optional_fields=None,
-        on_submit=None,
+        on_submit=None, email_note=None,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -66,6 +67,11 @@ class UserRecordDialog(cQDlg):
                 else " *"
             )
             form.addRow(f"{label}{marker}:", widget)
+            if key == "email" and email_note:
+                note_label = QLabel(str(email_note), self)
+                note_label.setWordWrap(True)
+                note_label.setObjectName("emailRegistrationNote")
+                form.addRow("", note_label)
             if isinstance(widget, QLineEdit):
                 widget.textChanged.connect(self._update_accept_state)
             elif isinstance(widget, QComboBox):

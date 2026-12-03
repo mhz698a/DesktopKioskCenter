@@ -51,8 +51,8 @@ La estructura de tablas, la migración, las consultas de ejemplo y las instrucci
 ## Pestañas
 
 - **Equipos**: administra los kioscos y muestra su estado mediante heartbeats; la tabla se actualiza cada segundo.
-- **Alumnos Internos Registrados**: guarda nombres, apellidos, correo electrónico, facultad y expediente. El correo y el expediente deben ser únicos.
-- **Docentes y administrativos registrados**: guarda tipo de personal, nombres, apellidos, correo electrónico, facultad y número de empleado.
+- **Alumnos Internos Registrados**: guarda nombres, apellidos, correo institucional o personal, facultad y expediente. El correo y el expediente deben ser únicos.
+- **Docentes y administrativos registrados**: guarda tipo de personal, nombres, apellidos, correo institucional o personal, facultad y número de empleado.
 - **Usuarios Externos Registrados**: guarda nombres, apellidos, email, tipo de usuario y, cuando corresponda, universidad.
 - **Logs de peticiones**: consulta solicitudes REST recibidas y permite contar totales por tipo y resultado.
 - **Logs de accesos**: consulta accesos permitidos y permite contar totales por tipo de usuario y equipo.
@@ -91,7 +91,7 @@ Desde **Equipos > Enviar direcciones de los centros a todas las PCs**, cada Cent
 - `POST /api/v1/health` (heartbeat de cada cliente, cada segundo)
 - `POST /api/v1/sync/pair`, `POST /api/v1/sync/pull` y `GET /api/v1/sync/status` (sincronización entre los dos centros)
 
-El inicio de sesión identifica al usuario mediante correo electrónico, expediente de alumno o número de empleado de personal. El kiosco comprueba el formato de contraseña establecido para la instalación antes de enviar la solicitud; la API central comprueba que el identificador corresponda a un registro. Los nombres no se usan como identificador y el correo es obligatorio y único para todos los tipos de usuario.
+El inicio de sesión identifica al usuario mediante correo electrónico, expediente de alumno o número de empleado de personal. Para alumnos y personal UAQ, el correo de registro puede ser institucional o personal; no se exige un dominio UAQ. El kiosco comprueba el formato de contraseña establecido para la instalación antes de enviar la solicitud; la API central comprueba que el identificador corresponda a un registro. Los nombres no se usan como identificador y el correo es obligatorio y único para todos los tipos de usuario.
 
 La API se inicia junto con la interfaz, por defecto en el puerto TCP 7085. El puerto se puede cambiar con `DESKTOPKIOSKCENTER_API_PORT`. Los heartbeats se guardan en SQLite; después de cuatro segundos sin recibir uno, el equipo queda como `Sin conexión`. Consulta [docs/API.md](docs/API.md) para el contrato.
 
