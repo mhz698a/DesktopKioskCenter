@@ -112,6 +112,10 @@ class InternalStudentsBackend(QObject):
             self.view,
             faculties=self.database.list_faculties(),
             optional_fields={},
+            email_note=(
+                "Nota: puedes registrar tu correo institucional o tu correo personal. "
+                "No se requiere que la dirección tenga dominio UAQ."
+            ),
             on_submit=persist,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
