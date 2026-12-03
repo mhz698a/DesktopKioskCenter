@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import QMessageBox
 from action_req import AssignedSessionWorker
 from const import DEFAULT_TOKEN
 from css.cQDialogs import cQMsgBox
-from utils import load_kiosks
+from utils import load_managed_kiosks
 
 
 class UserAssignmentController(QObject):
@@ -28,7 +28,7 @@ class UserAssignmentController(QObject):
     def refresh_equipment_choices(self):
         """Actualiza las opciones solo cuando cambia la configuración de equipos."""
         try:
-            kiosks = load_kiosks()
+            kiosks = load_managed_kiosks(self.database)
         except (OSError, ValueError, TypeError) as exc:
             cQMsgBox.critical(
                 self.editor, "Error al leer equipos",
