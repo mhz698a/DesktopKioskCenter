@@ -66,6 +66,11 @@ def load_kiosks() -> list[Kiosk]:
         return []
 
 
+def load_managed_kiosks(database) -> list[Kiosk]:
+    """Carga el catálogo SQLite que también presenta la pestaña Equipos."""
+    return [Kiosk(**item) for item in database.list_managed_kiosks()]
+
+
 def save_kiosks(kiosks: list[Kiosk]) -> None:
     """Guarda kiosks.json de forma atómica dentro de AppData."""
     ensure_app_data_dir()
