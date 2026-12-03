@@ -82,7 +82,7 @@ En «Alumnos Internos Registrados», pulsa «Agregar Alumno» y completa los cam
 - Facultad.
 - Expediente.
 
-El expediente debe contener números. El correo debe ser válido y no puede estar duplicado entre los registros del sistema.
+El expediente debe contener números. El correo puede ser institucional o personal; no se exige que tenga dominio UAQ. Debe tener formato válido y no puede estar duplicado entre los registros del sistema.
 
 Para editar un registro, selecciónalo en la tabla. Modifica los campos del panel derecho y pulsa «Guardar Cambios». «Revertir Cambios» recupera los datos guardados. «Eliminar Usuario» solicita confirmación antes de borrar el registro.
 
@@ -95,7 +95,7 @@ En «Docentes y administrativos registrados», pulsa «Agregar personal». Selec
 - Facultad o unidad de adscripción.
 - Número de empleado.
 
-El número de empleado debe ser numérico y sirve como identificador institucional para el acceso, de forma equivalente al expediente de un alumno. El correo y el número de empleado deben ser únicos conforme a las validaciones del sistema.
+El número de empleado debe ser numérico y sirve como identificador institucional para el acceso, de forma equivalente al expediente de un alumno. El correo puede ser institucional o personal; no se exige que tenga dominio UAQ. Debe ser válido y, junto con el número de empleado, único conforme a las validaciones del sistema.
 
 La edición, guardado, reversión y eliminación se realizan desde el panel derecho. El catálogo de facultades es compartido con los alumnos internos.
 
