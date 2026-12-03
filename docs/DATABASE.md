@@ -34,7 +34,7 @@ Si una fila de alumno tiene un expediente que ya existe, la restricción UNIQUE 
 |---|---|
 | `id` | Clave primaria autoincremental; se muestra como índice en la tabla |
 | `nombres`, `apellidos` | Datos descriptivos del alumno; no se utilizan para iniciar sesión |
-| `email` | Correo electrónico obligatorio, único entre todas las tablas de usuarios y usado como identificador principal |
+| `email` | Correo obligatorio y único entre todas las tablas de usuarios; para alumnos UAQ puede ser institucional o personal, sin restricción de dominio |
 | `facultad` | Facultad elegida del catálogo UAQ |
 | `expediente` | Expediente numérico, único y aceptado como identificador alternativo para alumnos |
 | `created_at` | Fecha de creación local |
