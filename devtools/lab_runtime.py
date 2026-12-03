@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import time
+import gc
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -1090,6 +1092,17 @@ class LabManager:
             })
 
         return {"offline_bidirectional": True, "checks": verified}
+    
+    def _remove_dir_with_retry(self, path: Path, retries: int = 20, delay: float = 0.5) -> None:
+        gc.collect()  # Fuerza el cierre de conexiones SQLite huérfanas en Python
+        for attempt in range(retries):
+            try:
+                shutil.rmtree(path)
+                return
+            except PermissionError:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(delay)
 
     def reset_session(self) -> None:
         self.stop_all()
@@ -1099,7 +1112,7 @@ class LabManager:
         validate_lab_profile_path(session / "PC1", self.lab_root)
         if session.parent != self.lab_root.resolve() or not session.name.startswith("Session-"):
             raise ValueError("La ruta de sesión no supera la validación de seguridad.")
-        shutil.rmtree(session)
+        self._remove_dir_with_retry(session)
         self.session_dir = None
         self.profiles = {}
         self.ports = {1: LAB_CENTER_PORT, 2: LAB_CENTER_PORT}

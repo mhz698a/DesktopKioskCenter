@@ -38,7 +38,7 @@ class InternalStaffTab(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.table = cQTableW(0, 7, splitter)
         self.table.setHorizontalHeaderLabels([
-            "Índice", "Tipo", "Nombres", "Apellidos", "Email",
+            "Índice", "Tipo", "Nombres", "Apellidos", "Correo Institucional",
             "Facultad", "No. de empleado",
         ])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

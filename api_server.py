@@ -147,6 +147,13 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         """Publica el catálogo compartido para los formularios de los kioscos."""
         return jsonify({"faculties": database.list_faculties()}), 200
 
+    @app.get("/api/v1/kiosk-settings")
+    def kiosk_settings():
+        """Publica las opciones de interfaz que debe respetar cada kiosco."""
+        return jsonify({
+            "show_institutional_email": database.get_show_institutional_email(),
+        }), 200
+
     @app.get("/api/v1/catalog/external-users")
     def external_user_catalog():
         """Publica tipos externos y universidades configurados en el Centro."""
@@ -160,19 +167,64 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
         data, error = parse_payload("unlock_login")
         if error:
             return error
-        # El identificador es email, expediente o número de empleado; nunca nombres.
-        identifier = str(data.get("identificador", data.get("usuario", data.get("email", ""))) or "").strip()
-        password = str(data.get("contrasena", "") or "")
-        if not identifier or not password:
+
+        category = str(data.get("categoria", data.get("tipo_usuario", "")) or "").strip()
+        institutional_email_required = (
+            category in {"alumnos_uaq", "personal_uaq"}
+            and database.get_show_institutional_email()
+        )
+        institutional_email = str(data.get("email", "") or "").strip()
+        if institutional_email_required and not EMAIL_RE.fullmatch(institutional_email):
             return response(
                 False,
-                "El correo electrónico/expediente/número de empleado y la contraseña son obligatorios.",
+                "El Correo Institucional es obligatorio y debe ser válido mientras el campo esté habilitado.",
                 400,
             )
 
-        user = database.find_registered_user(identifier)
+        if category:
+            identifier = str(
+                data.get("identificador")
+                or data.get("expediente")
+                or data.get("numero_empleado")
+                or ""
+            ).strip()
+            if category == "alumnos_uaq" and identifier:
+                user = database.find_registered_user_for_kiosk(
+                    category, identifier=identifier,
+                    institutional_email=data.get("email", ""),
+                )
+            elif category == "personal_uaq" and identifier:
+                user = database.find_registered_user_for_kiosk(
+                    category, identifier=identifier,
+                    institutional_email=data.get("email", ""),
+                )
+            elif category == "publico_general":
+                identifier = str(data.get("email", "") or "").strip()
+                user = database.find_registered_user_for_kiosk(
+                    category, institutional_email=identifier,
+                    nombres=data.get("nombres", ""),
+                    apellidos=data.get("apellidos", ""),
+                )
+            else:
+                return response(False, "Selecciona una categoría válida e introduce los datos requeridos.", 400)
+        else:
+            # Compatibilidad con clientes anteriores; la antigua contraseña local
+            # no constituye una segunda verificación de identidad.
+            identifier = str(data.get("identificador", data.get("usuario", data.get("email", ""))) or "").strip()
+            if not identifier:
+                return response(False, "El expediente, número de empleado o correo electrónico es obligatorio.", 400)
+            user = database.find_registered_user(identifier)
+
+        if institutional_email_required and user is not None:
+            stored_email = str(user.get("email") or "").strip()
+            if (
+                not stored_email
+                or institutional_email.casefold() != stored_email.casefold()
+            ):
+                user = None
+
         if user is None:
-            safe_request_log(identifier, "", "unlock_login", "no registrado", LOGIN_UNKNOWN_MESSAGE)
+            safe_request_log(identifier, category, "unlock_login", "no registrado", LOGIN_UNKNOWN_MESSAGE)
             return response(False, LOGIN_UNKNOWN_MESSAGE, 401)
 
         request_logged = safe_request_log(
@@ -206,8 +258,8 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             or not all(c.isalpha() or c == " " for c in surnames)
         ):
             return response(False, "Los datos del alumno son inválidos o están incompletos.", 400)
-        if not email or not EMAIL_RE.fullmatch(email):
-            return response(False, "Ingresa un correo electrónico válido; es obligatorio para registrar al alumno.", 400)
+        if email and not EMAIL_RE.fullmatch(email):
+            return response(False, "Ingresa una dirección de correo institucional válida.", 400)
 
         record = {
             "nombres": names,
@@ -216,7 +268,7 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
             "facultad": faculty,
             "expediente": expediente,
         }
-        if database.email_exists(email):
+        if email and database.email_exists(email):
             safe_request_log(email, "Alumno interno", "registro_alumno", "duplicado", DUPLICATE_STUDENT_MESSAGE)
             return response(False, DUPLICATE_STUDENT_MESSAGE, 409)
         try:
@@ -283,8 +335,8 @@ def create_api_app(database: Database, sync_engine: SyncEngine | None = None) ->
                 "Los nombres, apellidos, tipo de personal, facultad y número de empleado son obligatorios y válidos.",
                 400,
             )
-        if not email or not EMAIL_RE.fullmatch(email):
-            return response(False, "Ingresa un correo electrónico válido.", 400)
+        if email and not EMAIL_RE.fullmatch(email):
+            return response(False, "Ingresa una dirección de correo institucional válida.", 400)
 
         record = {
             "nombres": names,

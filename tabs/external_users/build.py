@@ -27,7 +27,7 @@ class ExternalUsersTab(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.table = cQTableW(0, 6, splitter)
-        self.table.setHorizontalHeaderLabels(["Índice", "Nombres", "Apellidos", "Email", "Tipo de usuario", "Universidad"])
+        self.table.setHorizontalHeaderLabels(["Índice", "Nombres", "Apellidos", "Correo Electrónico", "Tipo de usuario", "Universidad"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

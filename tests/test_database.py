@@ -107,6 +107,28 @@ class DatabaseTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.add_internal_student({**record, "email": "otra@example.com"})
 
+    def test_uaq_institutional_email_is_optional_and_setting_defaults_hidden(self):
+        self.db.add_internal_student({
+            "nombres": "Ana", "apellidos": "Sin Correo",
+            "facultad": "Facultad de Artes", "expediente": "100001",
+        })
+        self.db.add_internal_staff({
+            "nombres": "Luis", "apellidos": "Sin Correo",
+            "tipo_usuario": "Administrativo", "facultad": "Rectoría",
+            "numero_empleado": "200002",
+        })
+        self.assertEqual(self.db.list_internal_students()[0]["email"], "")
+        self.assertEqual(self.db.list_internal_staff()[0]["email"], "")
+        self.assertFalse(self.db.get_show_institutional_email())
+        self.db.set_show_institutional_email(True)
+        self.assertTrue(self.db.get_show_institutional_email())
+        self.assertIsNotNone(self.db.find_registered_user_for_kiosk(
+            "alumnos_uaq", identifier="100001"
+        ))
+        self.assertIsNotNone(self.db.find_registered_user_for_kiosk(
+            "personal_uaq", identifier="200002"
+        ))
+
     def test_email_is_unique_across_internal_and_external_users(self):
         self.db.add_internal_student({
             "nombres": "Ana", "apellidos": "Prueba",

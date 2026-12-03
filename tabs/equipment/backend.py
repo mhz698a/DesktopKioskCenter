@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 from PyQt6.QtCore import QObject, QTimer
 from PyQt6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QMessageBox, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout,
 )
 
 from action_req import (
@@ -131,18 +131,24 @@ class EquipmentBackend(QObject):
     def add_single(self):
         if self._closing:
             return
-        dialog = KioskDialog(self.view)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
 
-        self.kiosks.append(dialog.get_kiosk())
-        try:
-            self._save_kiosks()
-        except Exception as exc:
-            self.kiosks.pop()
-            cQMsgBox.critical(
-                self.view, "Error al guardar", f"No se pudo guardar el equipo.\n\n{exc}"
-            )
+        dialog = None
+
+        def persist(kiosk):
+            self.kiosks.append(kiosk)
+            try:
+                self._save_kiosks()
+            except Exception as exc:
+                self.kiosks.pop()
+                cQMsgBox.critical(
+                    dialog, "Error al guardar",
+                    f"No se pudo guardar el equipo.\n\n{exc}",
+                )
+                return False
+            return True
+
+        dialog = KioskDialog(self.view, on_submit=persist)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.refresh_table(selected_index=len(self.kiosks) - 1)
 
@@ -169,70 +175,71 @@ class EquipmentBackend(QObject):
     def add_multiple(self):
         if self._closing:
             return
-        dialog = BulkEquipmentDialog(self.view)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
 
-        values = dialog.get_values()
-        start = values["start"]
-        end = values["end"]
-        name_base = values["name_base"]
-        try:
-            ip_prefix = self._ip_prefix(values["ip_base"])
-            new_kiosks = [
-                Kiosk(
-                    name=f"{name_base}{number}",
-                    host=str(ipaddress.IPv4Address(f"{ip_prefix}{number}")),
-                    port=7085,
-                    token=DEFAULT_TOKEN,
+        dialog = None
+
+        def persist(values):
+            start = values["start"]
+            end = values["end"]
+            name_base = values["name_base"]
+            try:
+                ip_prefix = self._ip_prefix(values["ip_base"])
+                new_kiosks = [
+                    Kiosk(
+                        name=f"{name_base}{number}",
+                        host=str(ipaddress.IPv4Address(f"{ip_prefix}{number}")),
+                        port=7085,
+                        token=DEFAULT_TOKEN,
+                    )
+                    for number in range(start, end + 1)
+                ]
+            except ValueError as exc:
+                cQMsgBox.warning(dialog, "IP Base inválida", str(exc))
+                return False
+
+            existing_names = {kiosk.name.strip().casefold() for kiosk in self.kiosks}
+            existing_hosts = {kiosk.host.strip() for kiosk in self.kiosks}
+            new_names = [kiosk.name.casefold() for kiosk in new_kiosks]
+            new_hosts = [kiosk.host for kiosk in new_kiosks]
+
+            if len(set(new_names)) != len(new_names):
+                cQMsgBox.warning(
+                    dialog, "Rango duplicado", "El rango genera nombres repetidos."
                 )
-                for number in range(start, end + 1)
-            ]
-        except ValueError as exc:
-            cQMsgBox.warning(self.view, "IP Base inválida", str(exc))
-            return
+                return False
+            if len(set(new_hosts)) != len(new_hosts):
+                cQMsgBox.warning(
+                    dialog, "Rango duplicado", "El rango genera direcciones IP repetidas."
+                )
+                return False
+            if any(name in existing_names for name in new_names):
+                cQMsgBox.warning(
+                    dialog, "Equipo duplicado",
+                    "Uno o más nombres ya existen. No se agregó ningún equipo.",
+                )
+                return False
+            if any(host in existing_hosts for host in new_hosts):
+                cQMsgBox.warning(
+                    dialog, "IP duplicada",
+                    "Una o más direcciones IP ya existen. No se agregó ningún equipo.",
+                )
+                return False
 
-        existing_names = {kiosk.name.strip().casefold() for kiosk in self.kiosks}
-        existing_hosts = {kiosk.host.strip() for kiosk in self.kiosks}
-        new_names = [kiosk.name.casefold() for kiosk in new_kiosks]
-        new_hosts = [kiosk.host for kiosk in new_kiosks]
+            old_length = len(self.kiosks)
+            self.kiosks.extend(new_kiosks)
+            try:
+                self._save_kiosks()
+            except Exception as exc:
+                del self.kiosks[old_length:]
+                cQMsgBox.critical(
+                    dialog, "Error al guardar",
+                    f"No se pudieron guardar los equipos.\n\n{exc}",
+                )
+                return False
+            return True
 
-        if len(set(new_names)) != len(new_names):
-            cQMsgBox.warning(
-                self.view, "Rango duplicado", "El rango genera nombres repetidos."
-            )
-            return
-        if len(set(new_hosts)) != len(new_hosts):
-            cQMsgBox.warning(
-                self.view, "Rango duplicado", "El rango genera direcciones IP repetidas."
-            )
-            return
-        if any(name in existing_names for name in new_names):
-            cQMsgBox.warning(
-                self.view,
-                "Equipo duplicado",
-                "Uno o más nombres ya existen. No se agregó ningún equipo.",
-            )
-            return
-        if any(host in existing_hosts for host in new_hosts):
-            cQMsgBox.warning(
-                self.view,
-                "IP duplicada",
-                "Una o más direcciones IP ya existen. No se agregó ningún equipo.",
-            )
-            return
-
-        old_length = len(self.kiosks)
-        self.kiosks.extend(new_kiosks)
-        try:
-            self._save_kiosks()
-        except Exception as exc:
-            del self.kiosks[old_length:]
-            cQMsgBox.critical(
-                self.view,
-                "Error al guardar",
-                f"No se pudieron guardar los equipos.\n\n{exc}",
-            )
+        dialog = BulkEquipmentDialog(self.view, on_submit=persist)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self.refresh_table(selected_index=len(self.kiosks) - 1)
 
@@ -449,21 +456,30 @@ class EquipmentBackend(QObject):
         dialog.setWindowTitle("Credencial del administrador")
         dialog.setMinimumWidth(420)
 
-        username = QLineEdit("%admin7085%", dialog)
-        username.setReadOnly(True)
-        username.setToolTip("Selecciona el texto para copiarlo.")
-        password = QLineEdit(".%admin7085%", dialog)
-        password.setReadOnly(True)
-        password.setToolTip("Selecciona el texto para copiarlo.")
+        admin_command = QLineEdit("%admin7085%", dialog)
+        admin_command.setReadOnly(True)
+        admin_command.setToolTip("Selecciona el comando para copiarlo.")
+        end_command = QLineEdit("%end7085%", dialog)
+        end_command.setReadOnly(True)
+        end_command.setToolTip("Selecciona el comando para copiarlo.")
+        information = QLabel(
+            "Introduce cualquiera de estos comandos directamente en el campo de "
+            "identificador al elegir Alumnos UAQ o Docentes/Administrativos UAQ. "
+            "No requieren contraseña. El primero abre el menú del administrador; "
+            "el segundo cierra el kiosco.",
+            dialog,
+        )
+        information.setWordWrap(True)
 
         form = QFormLayout()
-        form.addRow("Usuario:", username)
-        form.addRow("Contraseña:", password)
+        form.addRow("Abrir menú:", admin_command)
+        form.addRow("Cerrar kiosco:", end_command)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
         buttons.rejected.connect(dialog.accept)
 
         layout = QVBoxLayout(dialog)
+        layout.addWidget(information)
         layout.addLayout(form)
         layout.addWidget(buttons)
         dialog.exec()

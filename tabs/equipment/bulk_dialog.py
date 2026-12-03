@@ -11,8 +11,10 @@ from PyQt6.QtWidgets import (
 from css.cQDialogs import cQMsgBox, cQDlg
 
 class BulkEquipmentDialog(cQDlg):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, on_submit=None):
         super().__init__(parent)
+        self.on_submit = on_submit
+        self.submit_result = None
         self.setWindowTitle("Agregar varios equipos")
         self.setMinimumWidth(430)
         self.setMaximumHeight(100)
@@ -63,6 +65,7 @@ class BulkEquipmentDialog(cQDlg):
         )
         add_button.clicked.connect(self.accept)
         cancel_button.clicked.connect(self.reject)
+        cancel_button.setText("Cancelar")
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -96,4 +99,18 @@ class BulkEquipmentDialog(cQDlg):
             cQMsgBox.warning(self, "Validación", "La IP Base es obligatoria.")
             self.ip_base_input.setFocus()
             return
+
+        if self.on_submit is not None:
+            try:
+                result = self.on_submit(values)
+            except Exception as exc:
+                cQMsgBox.critical(
+                    self, "Error al guardar",
+                    f"No se pudieron guardar los equipos. Corrige el problema o pulsa Cancelar.\n\n{exc}",
+                )
+                return
+            if result is None or result is False:
+                return
+            self.submit_result = result
+
         super().accept()

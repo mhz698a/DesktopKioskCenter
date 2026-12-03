@@ -15,7 +15,7 @@ from user_record_dialog import UserRecordDialog
 FIELDS = [
     ("nombres", "Nombres"),
     ("apellidos", "Apellidos"),
-    ("email", "Correo electrónico"),
+    ("email", "Correo Institucional"),
     ("tipo_usuario", "Tipo de personal"),
     ("facultad", "Facultad"),
     ("numero_empleado", "No. de empleado"),
@@ -104,32 +104,36 @@ class InternalStaffBackend(QObject):
     def add_staff(self):
         if self._closing:
             return
+
+        dialog = None
+
+        def persist(record):
+            try:
+                return self.database.add_internal_staff(record)
+            except sqlite3.IntegrityError:
+                cQMsgBox.warning(
+                    dialog, "Registro duplicado",
+                    "El correo electrónico o número de empleado ya está registrado.",
+                )
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                cQMsgBox.critical(
+                    dialog, "Error de base de datos",
+                    f"No se pudo guardar el registro de personal.\n\n{exc}",
+                )
+            return None
+
         dialog = UserRecordDialog(
             "Agregar docente o administrativo",
             FIELDS,
             self.view,
             faculties=self.database.list_faculties(),
             user_type_options=list(INTERNAL_STAFF_TYPES),
+            optional_fields={},
+            on_submit=persist,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            new_id = self.database.add_internal_staff(dialog.get_record())
-        except sqlite3.IntegrityError:
-            cQMsgBox.warning(
-                self.view,
-                "Registro duplicado",
-                "El correo electrónico o número de empleado ya está registrado.",
-            )
-            return
-        except (sqlite3.Error, OSError, ValueError) as exc:
-            cQMsgBox.critical(
-                self.view,
-                "Error de base de datos",
-                f"No se pudo guardar el registro de personal.\\n\\n{exc}",
-            )
-            return
-        self.refresh(selected_id=new_id)
+        self.refresh(selected_id=dialog.submit_result)
 
     def save_staff(self):
         if self._selected_id is None:

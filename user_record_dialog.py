@@ -30,12 +30,16 @@ TIPOS_USUARIO = [name for name, _required in EXTERNAL_USER_TYPE_DEFAULTS]
 class UserRecordDialog(cQDlg):
     def __init__(
         self, title, fields, parent=None, *, faculties=None, user_type_options=None,
-        universities=None, university_required_types=None
+        universities=None, university_required_types=None, optional_fields=None,
+        on_submit=None,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.on_submit = on_submit
+        self.submit_result = None
         self.setMinimumWidth(520)
         self.fields = fields
+        self.optional_fields = {str(key) for key in (optional_fields or set())}
         self.faculties = list(FACULTY_DEFAULTS if faculties is None else faculties)
         self.user_type_options = list(
             TIPOS_USUARIO if user_type_options is None else user_type_options
@@ -56,7 +60,16 @@ class UserRecordDialog(cQDlg):
         for key, label in fields:
             widget = self._create_field(key)
             self.inputs[key] = widget
-            form.addRow(f"{label}:", widget)
+            marker = (
+                " (según tipo)" if key == "universidad"
+                else " (opcional)" if key in self.optional_fields
+                else " *"
+            )
+            form.addRow(f"{label}{marker}:", widget)
+            if isinstance(widget, QLineEdit):
+                widget.textChanged.connect(self._update_accept_state)
+            elif isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(self._update_accept_state)
 
         if "tipo_usuario" in self.inputs:
             self.inputs["tipo_usuario"].currentTextChanged.connect(
@@ -71,10 +84,34 @@ class UserRecordDialog(cQDlg):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        self.accept_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.accept_button.setText("Registrar")
+        cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_button is not None:
+            cancel_button.setText("Cancelar")
+        self.accept_button.setEnabled(False)
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
+        self._update_accept_state()
+
+    def _update_accept_state(self, *_args):
+        if not hasattr(self, "accept_button"):
+            return
+        for key, _label in self.fields:
+            value = self._value(self.inputs[key])
+            if key in self.optional_fields and not value:
+                continue
+            if key == "universidad" and not self.inputs[key].isEnabled():
+                continue
+            if not value:
+                self.accept_button.setEnabled(False)
+                return
+            if key == "email" and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+                self.accept_button.setEnabled(False)
+                return
+        self.accept_button.setEnabled(True)
 
     def _create_field(self, key):
         """Crea el widget apropiado según el significado del campo."""
@@ -148,6 +185,7 @@ class UserRecordDialog(cQDlg):
         university.setEnabled(requires_university)
         if not requires_university:
             university.setCurrentIndex(-1)
+        self._update_accept_state()
 
     def _value(self, widget):
         if isinstance(widget, QComboBox):
@@ -170,17 +208,17 @@ class UserRecordDialog(cQDlg):
             value = self._value(self.inputs[key])
 
             if key == "email":
-                # Email es obligatorio para cualquier tipo de usuario.
+                if not value and key in self.optional_fields:
+                    continue
                 if not value:
                     cQMsgBox.warning(
-                        self, "Validación",
-                        "El correo electrónico es obligatorio para todos los usuarios.",
+                        self, "Validación", "El correo electrónico es obligatorio."
                     )
                     self.inputs[key].setFocus()
                     return
-                if value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+                if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
                     cQMsgBox.warning(
-                        self, "Validación", "Ingresa una dirección de email válida."
+                        self, "Validación", "Ingresa una dirección de correo válida."
                     )
                     self.inputs[key].setFocus()
                     return
@@ -216,5 +254,18 @@ class UserRecordDialog(cQDlg):
                 )
                 self.inputs[key].setFocus()
                 return
+
+        if self.on_submit is not None:
+            try:
+                result = self.on_submit(self.get_record())
+            except Exception as exc:
+                cQMsgBox.critical(
+                    self, "No se pudo guardar",
+                    f"El registro no se guardó. Corrige el problema o pulsa Cancelar.\n\n{exc}",
+                )
+                return
+            if result is None or result is False:
+                return
+            self.submit_result = result
 
         super().accept()

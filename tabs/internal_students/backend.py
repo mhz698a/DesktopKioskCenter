@@ -8,7 +8,7 @@ from database import Database
 from tabs.user_assignment import UserAssignmentController
 from user_record_dialog import UserRecordDialog
 
-FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Correo electrónico"), ("facultad", "Facultad"), ("expediente", "Expediente")]
+FIELDS = [("nombres", "Nombres"), ("apellidos", "Apellidos"), ("email", "Correo Institucional"), ("facultad", "Facultad"), ("expediente", "Expediente")]
 
 
 class InternalStudentsBackend(QObject):
@@ -89,23 +89,34 @@ class InternalStudentsBackend(QObject):
         self.assignment_controller.release_workers()
 
     def add_student(self):
+        dialog = None
+
+        def persist(record):
+            try:
+                return self.database.add_internal_student(record)
+            except sqlite3.IntegrityError:
+                cQMsgBox.warning(
+                    dialog, "Registro duplicado",
+                    "Ya existe un usuario registrado con ese correo electrónico o expediente.",
+                )
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                cQMsgBox.critical(
+                    dialog, "Error de base de datos",
+                    f"No se pudo guardar el alumno en SQLite.\n\n{exc}",
+                )
+            return None
+
         dialog = UserRecordDialog(
             "Agregar Alumno",
             FIELDS,
             self.view,
             faculties=self.database.list_faculties(),
+            optional_fields={},
+            on_submit=persist,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            new_id = self.database.add_internal_student(dialog.get_record())
-        except sqlite3.IntegrityError:
-            cQMsgBox.warning(self.view, "Registro duplicado", "Ya existe un usuario registrado con ese correo electrónico o expediente.")
-            return
-        except (sqlite3.Error, OSError) as exc:
-            cQMsgBox.critical(self.view, "Error de base de datos", f"No se pudo guardar el alumno en SQLite.\n\n{exc}")
-            return
-        self.refresh(selected_id=new_id)
+        self.refresh(selected_id=dialog.submit_result)
 
     def save_student(self):
         if self._selected_id is None:

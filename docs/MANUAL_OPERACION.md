@@ -116,11 +116,11 @@ Las pestañas de alumnos, personal y externos muestran una tabla y un editor lat
 
 ### Alumnos internos
 
-En **Alumnos Internos Registrados**, pulsa **Agregar Alumno** y completa nombres, apellidos, correo electrónico, facultad y expediente. El expediente debe contener solo números. El correo y el expediente no pueden duplicar los de otro registro.
+En **Alumnos Internos Registrados**, pulsa **Agregar Alumno** y completa nombres, apellidos, correo institucional, facultad y expediente. El correo institucional es obligatorio, debe tener un formato válido y no puede pertenecer a otro registro. El expediente debe contener solo números y ser único.
 
 ### Docentes y administrativos
 
-En **Docentes y administrativos registrados**, pulsa **Agregar personal**. Completa nombres, apellidos, correo electrónico, tipo de personal (**Docente** o **Administrativo**), facultad y número de empleado. El número de empleado admite únicamente dígitos; el correo y el número de empleado deben ser únicos.
+En **Docentes y administrativos registrados**, pulsa **Agregar personal**. Completa nombres, apellidos, correo institucional, tipo de personal (**Docente** o **Administrativo**), facultad y número de empleado. El correo institucional es obligatorio, debe tener un formato válido y ser único. El número de empleado admite únicamente dígitos y debe ser único.
 
 ### Usuarios externos
 
@@ -129,6 +129,19 @@ En **Usuarios Externos Registrados**, pulsa **Agregar Usuario**. Completa nombre
 ### Asignar un kiosco a una persona
 
 En los editores de alumnos y de personal, selecciona un registro existente, elige un kiosco en **Equipo a entregar** y pulsa **Desbloquear para este usuario**. La opción solo se habilita cuando existe un registro válido y hay un equipo disponible en la lista. Esta acción no está disponible en el editor de usuarios externos.
+
+### Opciones de los kioscos
+
+En **Equipos > Opciones del kiosco** puedes activar o desactivar **Mostrar Correo Institucional en las categorías UAQ**. La opción está desactivada de forma predeterminada y se replica al centro emparejado. El correo institucional siempre es obligatorio al registrar alumnos y personal en DesktopKioskCenter, incluso cuando se decide no utilizarlo durante el inicio de sesión. La casilla controla únicamente su uso como dato de acceso en los kioscos:
+
+- **Desactivada:** el campo no se muestra en el inicio de sesión de **Alumnos UAQ** ni de **Docentes/Administrativos UAQ**. Para iniciar sesión basta el expediente o número de empleado.
+- **Activada:** el campo se muestra y debe completarse. El correo proporcionado debe coincidir con el correo institucional guardado en el registro del Centro.
+
+Por tanto, el operador puede elegir si los usuarios deben introducir el correo al iniciar sesión, pero no puede omitirlo al dar de alta sus registros en el Centro. **Público General** utiliza nombres, apellidos y correo electrónico personal, que es obligatorio.
+
+El inicio de sesión no solicita contraseña. Alumnos UAQ utilizan expediente; Docentes/Administrativos UAQ utilizan número de empleado; Público General utiliza nombres, apellidos y correo electrónico personal.
+
+En **Credencial del administrador** se muestran los comandos locales: `%admin7085%` abre el menú de administración y `%end7085%` cierra el kiosco. Se escriben en el campo de identificador al elegir cualquiera de las dos categorías UAQ; no requieren contraseña.
 
 ## 7. Administrar catálogos
 

@@ -15,8 +15,11 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QInputDialog,
+    QTextBrowser,
 )
 
+from const import resource_path
+from css.cQDialogs import cQDlg
 from sync_engine import (
     SyncEngine,
     configure_primary,
@@ -99,6 +102,10 @@ class SyncSettingsDialog(QDialog):
         self.action_button.clicked.connect(self.run_context_action)
         layout.addWidget(self.action_button)
 
+        self.help_button = QPushButton("Ayuda · Manual de sincronización")
+        self.help_button.clicked.connect(self.open_sync_manual)
+        layout.addWidget(self.help_button)
+
         self.forget_button = QPushButton("Olvidar centro emparejado")
         self.forget_button.setToolTip(
             "Revoca el equipo anterior y prepara este centro para vincular una PC nueva."
@@ -127,6 +134,31 @@ class SyncSettingsDialog(QDialog):
             config.get("peer_url"),
             config.get("primary_url"),
         )
+
+    def open_sync_manual(self):
+        """Abre el manual local en un visor Qt Widgets, también en la versión instalada."""
+        manual_path = resource_path("docs/MANUAL_OPERACION.md")
+        try:
+            content = manual_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(
+                self, "Manual no disponible",
+                f"No se pudo abrir el manual de sincronización.\\n\\n{exc}",
+            )
+            return
+
+        dialog = cQDlg(self)
+        dialog.setWindowTitle("Manual de sincronización")
+        dialog.resize(820, 680)
+        viewer = QTextBrowser(dialog)
+        viewer.setOpenExternalLinks(True)
+        viewer.setMarkdown(content)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, dialog)
+        buttons.rejected.connect(dialog.accept)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(viewer)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def refresh_status(self):
         config = load_sync_config()
