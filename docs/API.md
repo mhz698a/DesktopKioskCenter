@@ -165,7 +165,7 @@ El campo `data.usuario` (o `data.identificador`) puede contener el correo electr
 }
 ```
 
-- Correo electrónico obligatorio, válido y único entre alumnos internos y usuarios externos; los duplicados devuelven HTTP 409.
+- Correo electrónico obligatorio, válido y único entre alumnos internos y usuarios externos; puede ser institucional o personal y no se valida un dominio UAQ. Los duplicados devuelven HTTP 409.
 - Expediente duplicado: HTTP 409, `unlocked: false`.
 - Registro nuevo: HTTP 201, `unlocked: true` y `Registro de alumno completado con éxito.`.
 - Nombres y apellidos admiten letras y espacios; expediente solo dígitos.
@@ -209,7 +209,7 @@ Registra docentes y administrativos con un número de empleado institucional:
 }
 ~~~
 
-Los campos de nombre, apellidos, correo, tipo de personal, facultad y número de empleado son obligatorios. El número de empleado solo admite dígitos y es único; también se comprueba que no coincida con el expediente de un alumno. El correo debe tener formato válido y ser único entre todas las categorías de usuario. Los tipos aceptados son **Docente** y **Administrativo**. Los duplicados responden HTTP 409; un registro válido responde HTTP 201.
+Los campos de nombre, apellidos, correo, tipo de personal, facultad y número de empleado son obligatorios. Para docentes y administrativos, el correo puede ser institucional o personal; no se valida un dominio UAQ. El número de empleado solo admite dígitos y es único; también se comprueba que no coincida con el expediente de un alumno. El correo debe tener formato válido y ser único entre todas las categorías de usuario. Los tipos aceptados son **Docente** y **Administrativo**. Los duplicados responden HTTP 409; un registro válido responde HTTP 201.
 
 ## Registro externo — `POST /api/v1/users/register/externo`
 
